@@ -2194,6 +2194,19 @@ fn appx_manifest_gui_executable(install_location: &std::path::Path) -> Option<St
 
 #[cfg(any(test, target_os = "windows"))]
 fn appx_manifest_gui_executable_from_text(text: &str) -> Option<String> {
+    codex_manifest_gui_entry(text, |_| true).map(|(_, executable)| executable)
+}
+
+// OpenAI.Codex 26.1215.4371.0+ registers the companion with --open-skydive
+// against the same ChatGPT.exe. It is not the desktop launch target.
+#[cfg(any(test, target_os = "windows"))]
+const CODEX_SKYDIVE_APP_ID: &str = "Skydive";
+
+#[cfg(any(test, target_os = "windows"))]
+fn codex_manifest_gui_entry(
+    text: &str,
+    matches_path: impl Fn(&str) -> bool,
+) -> Option<(String, String)> {
     use quick_xml::{events::Event, Reader};
     let mut reader = Reader::from_str(text);
     let mut matched = None;
@@ -2215,15 +2228,17 @@ fn appx_manifest_gui_executable_from_text(text: &str) -> Option<String> {
                 }
                 if let (Some(id), Some(executable)) = (id, executable) {
                     if !id.trim().is_empty()
+                        && !id.eq_ignore_ascii_case(CODEX_SKYDIVE_APP_ID)
                         && is_chatgpt_store_gui_exe(Path::new(&executable))
                         && !executable.contains(':')
                         && !executable.starts_with(['/', '\\'])
                         && !executable.split(['/', '\\']).any(|part| part == "..")
+                        && matches_path(&executable)
                     {
                         if matched.is_some() {
                             return None;
                         }
-                        matched = Some(executable);
+                        matched = Some((id, executable));
                     }
                 }
             }

@@ -807,3 +807,97 @@ fn local_manifest_preparation_matches_real_registration() {
         }
     }
 }
+
+mod codex_store_manifest_tests {
+    use super::*;
+
+    const ROOT: &str =
+        r"C:\Program Files\WindowsApps\OpenAI.Codex_26.1215.4371.0_x64__2p2nqsd0c76g0";
+    const APP: &str = r#"<Application Id="App" Executable="app/ChatGPT.exe" EntryPoint="Windows.FullTrustApplication"/>"#;
+    const SKYDIVE: &str = r#"<Application Id="Skydive" Executable="app/ChatGPT.exe" EntryPoint="Windows.FullTrustApplication" uap10:Parameters="--open-skydive"/>"#;
+
+    fn manifest(apps: &str) -> String {
+        format!(
+            r#"<Package xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"><Applications>{apps}</Applications></Package>"#
+        )
+    }
+
+    fn id(xml: &str) -> Option<String> {
+        codex_manifest_app_id(
+            Path::new(ROOT),
+            &Path::new(ROOT).join("app/ChatGPT.exe"),
+            xml,
+        )
+    }
+
+    #[test]
+    fn shared_chatgpt_executable_resolves_to_main_app_in_either_order() {
+        for apps in [format!("{APP}{SKYDIVE}"), format!("{SKYDIVE}{APP}")] {
+            let xml = manifest(&apps);
+            assert_eq!(
+                appx_manifest_gui_executable_from_text(&xml).as_deref(),
+                Some("app/ChatGPT.exe")
+            );
+            assert_eq!(id(&xml).as_deref(), Some("App"));
+            let mut req = request(None, None, &[], &[]);
+            req.app_id = "App".into();
+            req.executable = format!(r"{ROOT}\app\ChatGPT.exe");
+            assert!(codex_package_launcher::matches_package_entry(
+                &req,
+                &req.family_name,
+                Path::new(ROOT),
+                &xml
+            ));
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn registered_probe_selects_main_entry_after_store_update() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("WindowsApps");
+        let current = store.join("OpenAI.Codex_26.1215.4371.0_x64__2p2nqsd0c76g0");
+        let old = store.join("OpenAI.Codex_26.1215.2850.0_x64__2p2nqsd0c76g0");
+        let exe = current.join(r"app\ChatGPT.exe");
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::write(&exe, []).unwrap();
+        // Substitute only the two Store cmdlets. Exercise the emitted PowerShell,
+        // including path matching and the ambiguity check, without activating an app.
+        let fixture = format!(
+            r#"function Get-AppxPackage {{
+  [pscustomobject]@{{ InstallLocation='{root}'; PackageFamilyName='OpenAI.Codex_2p2nqsd0c76g0'; Version='26.1215.4371.0' }}
+}}
+function Get-AppxPackageManifest {{ [xml]'{xml}' }}"#,
+            root = escape_powershell_single_quoted(&current.to_string_lossy()),
+            xml = manifest(&format!("{SKYDIVE}{APP}")),
+        );
+        for path in [exe.clone(), old.join(r"app\ChatGPT.exe")] {
+            let probe = build_codex_registered_launch_probe(&path);
+            let output = codex_launch_powershell_output(&format!("{fixture}\n{probe}")).unwrap();
+            let launch = parse_codex_registered_launch(&output).unwrap().unwrap();
+            assert_eq!(launch.app_id, "App");
+            assert_eq!(Path::new(&launch.executable), exe);
+        }
+    }
+
+    #[test]
+    fn preserves_older_ids_and_rejects_unresolved_duplicates_or_wrong_paths() {
+        let older = r#"<Application Id="Desktop" Executable="App\CHATGPT.EXE"/>"#;
+        assert_eq!(id(&manifest(older)).as_deref(), Some("Desktop"));
+        let conflict = manifest(&format!("{APP}{older}"));
+        assert!(id(&conflict).is_none());
+        assert!(appx_manifest_gui_executable_from_text(&conflict).is_none());
+        for entry in [
+            SKYDIVE,
+            r#"<Application Id="App" Executable="../app/ChatGPT.exe"/>"#,
+            r#"<Application Id="App" Executable="app/resources/codex.exe"/>"#,
+        ] {
+            assert!(id(&manifest(entry)).is_none());
+            assert!(appx_manifest_gui_executable_from_text(&manifest(entry)).is_none());
+        }
+        assert!(id(&manifest(
+            r#"<Application Id="App" Executable="other/ChatGPT.exe"/>"#
+        ))
+        .is_none());
+    }
+}
