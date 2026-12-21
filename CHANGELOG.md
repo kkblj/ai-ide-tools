@@ -10,6 +10,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [1.5.5] - 2026-12-21
+
+### Fixed
+
+- Codex tests now default to three concurrent accounts and allow five minutes of inactivity after output starts. Timeout diagnostics include stream progress.
+- Clarified the EasyCLIProxyAPI export option, added plan metadata when available and protected existing files during batch saves. CPA filenames retain the previous format.
+
 ## [1.5.4] - 2026-12-21
 
 ### Fixed
