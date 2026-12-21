@@ -51,7 +51,7 @@ fn restore_modified_time_with_retry(path: &Path, modified_at: SystemTime) -> io:
     Ok(())
 }
 
-fn open_modified_time_handle(path: &Path) -> io::Result<fs::File> {
+pub(crate) fn open_modified_time_handle(path: &Path) -> io::Result<fs::File> {
     #[cfg(windows)]
     {
         use std::fs::OpenOptions;

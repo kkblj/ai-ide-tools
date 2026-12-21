@@ -318,7 +318,7 @@ fn copy_tree(
                 fs::copy(&path, &dest)
                     .map_err(|e| format!("复制文件失败 ({}): {e}", path.display()))?;
                 if let Ok(time) = fs::metadata(&path).and_then(|m| m.modified()) {
-                    let _ = fs::File::open(&dest).and_then(|f| f.set_modified(time));
+                    let _ = crate::modules::codex_session_file_time::open_modified_time_handle(&dest).and_then(|f| f.set_modified(time));
                 }
             }
             *copied += 1;

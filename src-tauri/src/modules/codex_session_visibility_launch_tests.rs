@@ -58,7 +58,7 @@ fn launch_repairs_rollout_with_large_metadata_without_changing_contents() {
     }).to_string().into_bytes();
     rollout.push(b'\n');
     fs::write(&fixture.rollout, &rollout).unwrap();
-    fs::File::open(&fixture.rollout).unwrap().set_modified(fixture.original_time).unwrap();
+    crate::modules::codex_session_file_time::open_modified_time_handle(&fixture.rollout).unwrap().set_modified(fixture.original_time).unwrap();
     let result = repair_session_visibility_quick_for_instance(
         "large-header", "Large header", &fixture.dir, false,
     ).unwrap();

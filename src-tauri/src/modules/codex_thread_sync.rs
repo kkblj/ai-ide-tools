@@ -1602,7 +1602,7 @@ mod tests {
         )
         .expect("write source rollout");
         let source_modified_at = UNIX_EPOCH + Duration::from_secs(1_710_000_000);
-        fs::File::open(&rollout_path)
+        crate::modules::codex_session_file_time::open_modified_time_handle(&rollout_path)
             .expect("open source rollout")
             .set_modified(source_modified_at)
             .expect("set source mtime");
