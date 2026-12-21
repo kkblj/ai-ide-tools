@@ -139,16 +139,19 @@ for (const mode of ['interrupt', 'natural-exit']) {
 test('an immediately orphaned app is found by its real session token, leaving an untagged app running', { skip: process.platform === 'win32', timeout: 10000 }, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cockpit-dev-orphan-test-'));
   const executable = path.join(dir, 'ai-ide-tools');
-  fs.copyFileSync('/bin/sleep', executable);
+  // A renamed multi-call /bin/sleep can exit immediately on Ubuntu. Use the
+  // same runtime as this test, and verify readiness before testing cleanup.
+  fs.copyFileSync(process.execPath, executable);
   fs.chmodSync(executable, 0o755);
   // A relocated Apple platform binary needs a local signature before it can run reliably.
   if (process.platform === 'darwin') execFileSync('codesign', ['--force', '--sign', '-', executable], { stdio: 'ignore' });
-  const unrelated = spawn(executable, ['30'], { stdio: 'ignore' });
+  const waitForParent = 'process.stdout.write("ready"); setTimeout(() => {}, 30000)';
+  const unrelated = spawn(executable, ['-e', waitForParent], { stdio: ['ignore', 'pipe', 'inherit'] });
   const pidFile = path.join(dir, 'orphan.pid');
   const cliFile = path.join(dir, 'cli.cjs');
   const supervisorFile = path.join(dir, 'supervisor.cjs');
   fs.writeFileSync(cliFile, `
-    const worker = require('node:child_process').spawn(${JSON.stringify(executable)}, ['30'], { detached: true, stdio: 'ignore' });
+    const worker = require('node:child_process').spawn(${JSON.stringify(executable)}, ['-e', 'setTimeout(() => {}, 30000)'], { detached: true, stdio: 'ignore' });
     require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(worker.pid));
     worker.unref(); process.exit(0);
   `);
@@ -156,9 +159,11 @@ test('an immediately orphaned app is found by its real session token, leaving an
     require(${JSON.stringify(require.resolve('./dev-process-session.cjs'))}).runDevCommand(process.execPath, [${JSON.stringify(cliFile)}])
       .then(code => { process.exitCode = code; });
   `);
-  const supervisor = spawn(process.execPath, [supervisorFile], { stdio: 'ignore' });
-  let orphanPid;
+  let orphanPid, supervisor;
   try {
+    const [ready] = await once(unrelated.stdout, 'data', { signal: AbortSignal.timeout(2000) });
+    assert.equal(ready.toString(), 'ready');
+    supervisor = spawn(process.execPath, [supervisorFile], { stdio: 'ignore' });
     const [code, signal] = await once(supervisor, 'exit', { signal: AbortSignal.timeout(7000) });
     orphanPid = Number(fs.readFileSync(pidFile, 'utf8'));
     assert.deepEqual({ code, signal }, { code: 0, signal: null });
@@ -168,7 +173,7 @@ test('an immediately orphaned app is found by its real session token, leaving an
   } finally {
     if (orphanPid) { try { process.kill(orphanPid, 'SIGKILL'); } catch {} }
     unrelated.kill('SIGKILL');
-    supervisor.kill('SIGKILL');
+    supervisor?.kill('SIGKILL');
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
