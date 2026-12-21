@@ -139,7 +139,7 @@ async fn websocket_handshake_connection_failure_keeps_code_and_context() {
         &format!("ws://{address}/v1/responses"),
         HeaderMap::new(),
         4096,
-        Duration::from_secs(2),
+        Duration::from_secs(6),
         StopSignal(snapshot),
     )
     .await

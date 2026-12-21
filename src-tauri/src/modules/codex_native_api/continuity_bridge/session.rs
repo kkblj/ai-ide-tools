@@ -128,6 +128,8 @@ pub(super) struct Core {
     config: Config,
     registry: Mutex<Registry>,
     epoch: Instant,
+    #[cfg(test)]
+    elapsed_offset: u64,
     pub stopped: AtomicBool,
 }
 
@@ -160,6 +162,8 @@ impl Core {
                 bytes: 0,
             }),
             epoch: Instant::now(),
+            #[cfg(test)]
+            elapsed_offset: 0,
             stopped: AtomicBool::new(false),
         })
     }
@@ -186,7 +190,7 @@ impl Core {
         })?;
         ticket
             .touched
-            .store(self.epoch.elapsed().as_secs(), Ordering::Relaxed);
+            .store(self.elapsed_seconds(), Ordering::Relaxed);
         Ok(ticket)
     }
 
@@ -241,7 +245,7 @@ impl Core {
             if let Some(ticket) = registry.requests.get(&key) {
                 ticket.clone()
             } else {
-                let now = self.epoch.elapsed().as_secs();
+                let now = self.elapsed_seconds();
                 // Active streams are never evicted by a wall-clock TTL. Bind/observe
                 // renew activity; only finished or never-bound tickets may age out.
                 let expired: Vec<_> = registry
@@ -317,7 +321,7 @@ impl Core {
         };
         ticket
             .touched
-            .store(self.epoch.elapsed().as_secs(), Ordering::Relaxed);
+            .store(self.elapsed_seconds(), Ordering::Relaxed);
         if ticket.request_hash != request_hash {
             return Err(error(
                 "continuity_request_conflict",
@@ -975,9 +979,16 @@ impl Core {
         }
     }
 
+    fn elapsed_seconds(&self) -> u64 {
+        let seconds = self.epoch.elapsed().as_secs();
+        #[cfg(test)]
+        let seconds = seconds + self.elapsed_offset;
+        seconds
+    }
+
     #[cfg(test)]
     pub(super) fn elapse_for_test(&mut self, seconds: u64) {
-        self.epoch -= std::time::Duration::from_secs(seconds);
+        self.elapsed_offset += seconds;
     }
 }
 

@@ -578,7 +578,11 @@ async fn project_switch_responses_gateway_repairs_receipts_for_legacy_provider_w
 
         // The fixture runs in the test process. Supply its scoped profile the
         // same way the production process scan supplies a running Codex app.
-        let processes = [(std::process::id(), Some(profile.to_string_lossy().into_owned()))];
+        #[cfg(windows)]
+        let process_dir = crate::modules::codex_instance::get_windows_app_user_data_dir(&profile).unwrap();
+        #[cfg(not(windows))]
+        let process_dir = profile.clone();
+        let processes = [(std::process::id(), Some(process_dir.to_string_lossy().into_owned()))];
         Box::pin(super::restore_instance_gateways_after_failed_update(
             &recovery.instance_keys, &processes,
         )).await.unwrap();

@@ -94,5 +94,6 @@ async fn legacy_relay_item_ids_are_stripped_on_official_http_sse_and_websocket_w
     socket.close(None).await.unwrap();
     service.shutdown(Duration::from_secs(3)).await.unwrap();
     upstream.abort();
+    drop(service);
     std::fs::remove_dir_all(root).unwrap();
 }

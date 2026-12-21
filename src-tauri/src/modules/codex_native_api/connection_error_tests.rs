@@ -280,7 +280,8 @@ async fn refused_local_proxy_is_distinct_from_direct_connection_failure() {
         if !proxied {
             selected.base_url = endpoint.clone();
         }
-        let (status, value) = call(vec![selected], Duration::from_secs(2)).await;
+        // Windows retries a refused loopback connection for about two seconds.
+        let (status, value) = call(vec![selected], Duration::from_secs(6)).await;
         assert_eq!(status, 503, "{value}");
         let locale = config::get_user_config().language;
         let expected = if proxied {

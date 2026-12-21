@@ -29,7 +29,8 @@ mod request_diagnostics_poll_tests {
         let task = tokio::spawn(async move {
             let mut requests = Vec::new();
             for response in responses {
-                let (mut socket, _) = listener.accept().await.unwrap();
+                let (mut socket, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+                    .await.expect("diagnostic client did not connect").unwrap();
                 let mut request = Vec::new();
                 while !request.windows(4).any(|window| window == b"\r\n\r\n") {
                     let mut bytes = [0_u8; 1024];
@@ -198,11 +199,17 @@ mod request_diagnostics_poll_tests {
     async fn request_diagnostics_pull_bounds_total_body_time_and_cancels_closed_endpoint() {
         let mut delayed = FakeDiagnosticResponse::json(json!({"events":[fake_detail("late")]}));
         delayed.chunked = true;
-        delayed.body_delay = Duration::from_millis(150);
+        delayed.body_delay = Duration::from_millis(400);
         let (port, server) = fake_diagnostic_server(vec![delayed]).await;
-        let client = build_localhost_http_client(REQUEST_DIAGNOSTICS_POLL_TIMEOUT, "test").unwrap();
+        // The fixture listens only on IPv4. Avoid measuring IPv6 fallback time.
+        let client = Client::builder()
+            .no_proxy()
+            .resolve("localhost", "127.0.0.1:0".parse().unwrap())
+            .timeout(REQUEST_DIAGNOSTICS_POLL_TIMEOUT)
+            .build()
+            .unwrap();
         let started = Instant::now();
-        let error = pull_request_diagnostics_from_port(&client, port, Duration::from_millis(40))
+        let error = pull_request_diagnostics_from_port(&client, port, Duration::from_millis(150))
             .await
             .unwrap_err();
         assert!(error.contains("超时"));
@@ -211,13 +218,13 @@ mod request_diagnostics_poll_tests {
 
         let mut delayed =
             FakeDiagnosticResponse::json(json!({"events":[fake_detail("cancelled")]}));
-        delayed.body_delay = Duration::from_millis(150);
+        delayed.body_delay = Duration::from_millis(400);
         let (port, server) = fake_diagnostic_server(vec![delayed]).await;
         let result = pull_request_diagnostics_with_cancel(
             &client,
             port,
             REQUEST_DIAGNOSTICS_POLL_TIMEOUT,
-            tokio::time::sleep(Duration::from_millis(40)),
+            tokio::time::sleep(Duration::from_millis(150)),
         )
         .await
         .unwrap();

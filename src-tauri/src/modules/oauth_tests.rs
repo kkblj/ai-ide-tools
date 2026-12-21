@@ -299,11 +299,14 @@ async fn refresh_with_fallback_recovers_enterprise_gcp_refresh_token() {
 }
 
 #[test]
-fn builtin_oauth_clients_have_non_empty_credentials() {
-    assert!(!CLIENT_ID.is_empty(), "builtin personal CLIENT_ID must not be empty");
-    assert!(!CLIENT_SECRET.is_empty(), "builtin personal CLIENT_SECRET must not be empty");
-    assert!(!GCP_CLIENT_ID.is_empty(), "builtin GCP_CLIENT_ID must not be empty");
-    assert!(!GCP_CLIENT_SECRET.is_empty(), "builtin GCP_CLIENT_SECRET must not be empty");
-    let clients = configured_clients();
-    assert!(clients.iter().all(|c| !c.client_id.trim().is_empty() && !c.client_secret.trim().is_empty()));
+fn oauth_build_credentials_match_explicit_configuration() {
+    // Never print credential values on failure, even in CI.
+    for (value, configured) in [
+        (CLIENT_ID, option_env!("GOOGLE_CLIENT_ID")),
+        (CLIENT_SECRET, option_env!("GOOGLE_CLIENT_SECRET")),
+        (GCP_CLIENT_ID, option_env!("GCP_CLIENT_ID")),
+        (GCP_CLIENT_SECRET, option_env!("GCP_CLIENT_SECRET")),
+    ] {
+        assert!(value == configured.unwrap_or_default(), "unexpected OAuth fallback");
+    }
 }

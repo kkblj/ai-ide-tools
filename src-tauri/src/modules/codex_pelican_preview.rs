@@ -393,7 +393,7 @@ mod tests {
         }
         async fn wait_closed(url: &str) {
             let url = tauri::Url::parse(url).unwrap();
-            timeout(Duration::from_secs(2), async {
+            timeout(Duration::from_secs(6), async {
                 loop {
                     if TcpStream::connect(("127.0.0.1", url.port().unwrap()))
                         .await

@@ -95,6 +95,11 @@ fn check_proxy_env_restore_scenario(scenario: &str) {
         "absent" => keys.iter().map(|key| (*key, None)).collect(),
         _ => panic!("unknown synthetic proxy environment scenario"),
     };
+    // Windows treats different casings of an environment key as one variable.
+    #[cfg(windows)]
+    let original: Vec<_> = original.into_iter()
+        .filter(|(key, _)| *key == key.to_ascii_uppercase())
+        .collect();
     for (key, value) in &original {
         if let Some(value) = value {
             std::env::set_var(key, value);

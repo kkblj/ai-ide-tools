@@ -54,5 +54,6 @@ async fn remote_gateway_preserves_client_scope_and_thread_but_strips_management_
     assert!(!headers.contains_key("x-cockpit-management-key"));
     service.shutdown(Duration::from_secs(2)).await.unwrap();
     task.abort();
+    drop(service);
     std::fs::remove_dir_all(path).unwrap();
 }

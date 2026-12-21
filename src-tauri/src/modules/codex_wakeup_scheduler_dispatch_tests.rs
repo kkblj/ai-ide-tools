@@ -197,8 +197,14 @@ fn run_isolated(root: &Path, test: &str, phase: &str) {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x08000000);
     }
+    command.env_clear();
+    // Winsock needs the system directory to locate its providers.
+    #[cfg(windows)]
+    command
+        .env("SystemRoot", std::env::var_os("SystemRoot").unwrap())
+        .env("TEMP", std::env::temp_dir())
+        .env("TMP", std::env::temp_dir());
     let status = command
-        .env_clear()
         .env(CHILD, phase)
         // The unoptimized scheduler and HTTP futures share this test thread.
         .env("RUST_MIN_STACK", "16777216")

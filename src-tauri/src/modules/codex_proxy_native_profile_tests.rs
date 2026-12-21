@@ -106,7 +106,9 @@ fn resource_relocation_never_mistakes_transport_paths_or_encoded_keys_for_files(
     let mut config = json!({"proxies":[{"name":"V","type":"vless","ws-opts":{"path":"/ws"}},
         {"name":"WG","type":"wireguard","private-key":"/encoded-key"}],
         "proxy-providers":{"A":{"type":"file","path":"/resources/local.yaml"}}});
-    relocate_files(&mut config, Some(Path::new("/resources"))).unwrap();
+    let root = std::env::temp_dir().join("resources");
+    config["proxy-providers"]["A"]["path"] = json!(root.join("local.yaml"));
+    relocate_files(&mut config, Some(&root)).unwrap();
     assert_eq!(config["proxies"][0]["ws-opts"]["path"], "/ws");
     assert_eq!(config["proxies"][1]["private-key"], "/encoded-key");
     assert_eq!(config["proxy-providers"]["A"]["path"], "local.yaml");

@@ -381,6 +381,7 @@ async fn responses_first_response_skips_transport_keepalives() {
     }
     assert_eq!(http_timings, 2);
     upstream.abort();
+    drop(service);
     std::fs::remove_dir_all(path).unwrap();
 }
 
