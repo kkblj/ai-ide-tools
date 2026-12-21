@@ -10,6 +10,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [1.5.3] - 2026-12-21
+
+### Fixed
+
+- Use the system Electron profile for the Windows default instance so notification clicks can reuse the running Codex process. Manually created instances retain independent profiles.
+- Exclude Skydive during process detection and recognize the compatibility junction when cleaning up legacy profiles.
+- Handle Windows lock contention, report unavailable backup sources and invalidate output speed bindings when the database is replaced.
+
+Save work and exit all existing Codex windows before restarting. Windows default accounts now share browser storage.
+
 ## [1.5.2] - 2026-11-26
 
 ### Added
