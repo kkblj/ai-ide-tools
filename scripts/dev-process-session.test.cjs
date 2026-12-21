@@ -4,7 +4,18 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const { createDevProcessSession, parseUnixProcesses } = require('./dev-process-session.cjs');
+const { once } = require('node:events');
+const { createDevProcessSession, parseUnixProcesses, parseLinuxStat } = require('./dev-process-session.cjs');
+
+test('Linux process identity survives thread renames but distinguishes PID reuse within a second', () => {
+  const sample = (name, ticks, state = 'S') => parseLinuxStat(
+    `101 (${name}) ${state} 100 ${Array(17).fill('0').join(' ')} ${ticks} 42`, '/bin/node');
+  const original = sample('node', 12345);
+  assert.deepEqual(original, { pid: 101, parent: 100, started: '12345', executable: '/bin/node' });
+  assert.deepEqual(sample('Main) Thread', 12345), original);
+  assert.notDeepEqual(sample('node', 12346), original);
+  assert.equal(sample('node', 12345, 'Z'), null);
+});
 
 const entry = (pid, parent, executable = '/bin/node', started = 'Mon Oct 26 12:00:00 2026') => ({ pid, parent, executable, started });
 
@@ -71,6 +82,13 @@ function running(pid) {
   try { process.kill(pid, 0); return true; } catch (error) { if (error.code === 'ESRCH') return false; throw error; }
 }
 
+async function assertReaped(pid) {
+  // kill(pid, 0) still succeeds until init (or the CI subreaper) collects a zombie.
+  const deadline = Date.now() + 750;
+  while (running(pid) && Date.now() < deadline) await sleep(20);
+  assert.equal(running(pid), false, `process ${pid} was not reaped`);
+}
+
 for (const mode of ['interrupt', 'natural-exit']) {
   test(`real headless processes: ${mode} reaps a detached, SIGTERM-resistant descendant`, { skip: process.platform === 'win32', timeout: 12000 }, async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cockpit-dev-process-test-'));
@@ -79,6 +97,12 @@ for (const mode of ['interrupt', 'natural-exit']) {
     const supervisorFile = path.join(dir, 'supervisor.cjs');
     fs.writeFileSync(cliFile, `
       const { spawn } = require('node:child_process');
+      // Rename the Linux thread after an ownership sample, before creating
+      // the worker. A changed comm must not be mistaken for PID reuse.
+      if (process.platform === 'linux') {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 650);
+        require('node:fs').writeFileSync('/proc/self/comm', 'renamed-cli');
+      }
       const worker = spawn(process.execPath, ['-e', "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)"], { detached: true, stdio: 'ignore' });
       worker.unref();
       require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, JSON.stringify([process.pid, worker.pid]));
@@ -91,19 +115,22 @@ for (const mode of ['interrupt', 'natural-exit']) {
     const supervisor = spawn(process.execPath, [supervisorFile], { stdio: ['ignore', 'pipe', 'pipe'] });
     let errors = '';
     supervisor.stderr.on('data', data => { errors += data; });
-    const exited = new Promise(resolve => supervisor.once('exit', (code, signal) => resolve({ code, signal })));
     let pids = [];
     try {
       const deadline = Date.now() + 4000;
       while (!fs.existsSync(pidFile) && Date.now() < deadline) await sleep(30);
       pids = JSON.parse(fs.readFileSync(pidFile, 'utf8'));
+      assert.equal(pids.length, 2);
       await sleep(900); // At least one ownership sample before terminating the parent.
+      // Reject before the outer runner times out so finally always executes.
+      const exited = once(supervisor, 'exit', { signal: AbortSignal.timeout(5500) });
       if (mode === 'interrupt') supervisor.kill('SIGINT');
-      assert.deepEqual(await exited, { code: mode === 'interrupt' ? 130 : 7, signal: null }, errors);
-      assert.equal(running(pids[0]), false);
-      assert.equal(running(pids[1]), false);
+      assert.deepEqual(await exited, [mode === 'interrupt' ? 130 : 7, null], errors);
+      await Promise.all(pids.map(assertReaped));
+      pids = [];
     } finally {
-      for (const pid of [...pids, supervisor.pid]) { try { process.kill(pid, 'SIGKILL'); } catch {} }
+      for (const pid of pids) { try { process.kill(pid, 'SIGKILL'); } catch {} }
+      supervisor.kill('SIGKILL');
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
@@ -132,13 +159,16 @@ test('an immediately orphaned app is found by its real session token, leaving an
   const supervisor = spawn(process.execPath, [supervisorFile], { stdio: 'ignore' });
   let orphanPid;
   try {
-    const result = await new Promise(resolve => supervisor.once('exit', (code, signal) => resolve({ code, signal })));
+    const [code, signal] = await once(supervisor, 'exit', { signal: AbortSignal.timeout(7000) });
     orphanPid = Number(fs.readFileSync(pidFile, 'utf8'));
-    assert.deepEqual(result, { code: 0, signal: null });
-    assert.equal(running(orphanPid), false);
+    assert.deepEqual({ code, signal }, { code: 0, signal: null });
+    await assertReaped(orphanPid);
+    orphanPid = undefined;
     assert.equal(running(unrelated.pid), true);
   } finally {
-    for (const pid of [orphanPid, unrelated.pid, supervisor.pid].filter(Boolean)) { try { process.kill(pid, 'SIGKILL'); } catch {} }
+    if (orphanPid) { try { process.kill(orphanPid, 'SIGKILL'); } catch {} }
+    unrelated.kill('SIGKILL');
+    supervisor.kill('SIGKILL');
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

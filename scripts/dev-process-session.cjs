@@ -1,5 +1,6 @@
 const { execFile, spawn } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
+const fs = require('node:fs/promises');
 const path = require('node:path');
 const { promisify } = require('node:util');
 const exec = promisify(execFile);
@@ -14,7 +15,37 @@ function parseUnixProcesses(output) {
   });
 }
 
+// Linux comm can change on thread rename, and ps lstart rounds a wall-clock
+// conversion to seconds. Use the kernel's boot-relative start ticks instead.
+function parseLinuxStat(stat, executable) {
+  // The parenthesized comm can itself contain spaces, newlines and ')'.
+  const end = stat.lastIndexOf(')');
+  const fields = stat.slice(end + 2).split(' '); // field 3 (state) onwards
+  if (end < 0 || fields[0] === 'Z' || !/^\d+$/.test(fields[19])) return null;
+  return { pid: parseInt(stat, 10), parent: Number(fields[1]), started: fields[19], executable };
+}
+
+async function readLinuxProcesses() {
+  const ids = (await fs.readdir('/proc')).filter(id => /^\d+$/.test(id));
+  const entries = [];
+  // Bound outstanding file operations even on hosts with many processes.
+  for (let i = 0; i < ids.length; i += 16) {
+    await Promise.all(ids.slice(i, i + 16).map(async id => {
+      try {
+        const executable = await fs.readlink(`/proc/${id}/exe`);
+        const entry = parseLinuxStat(await fs.readFile(`/proc/${id}/stat`, 'utf8'), executable);
+        if (entry) entries.push(entry);
+      } catch (error) {
+        // Exited processes, kernel threads and inaccessible processes aren't targets.
+        if (!['ENOENT', 'ESRCH', 'EACCES', 'EPERM'].includes(error.code)) throw error;
+      }
+    }));
+  }
+  return entries;
+}
+
 async function readProcesses(platform = process.platform) {
+  if (platform === 'linux') return readLinuxProcesses();
   if (platform === 'win32') {
     const script = 'Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -gt 0 -and $_.CreationDate } | ForEach-Object { [pscustomobject]@{ pid=$_.ProcessId; parent=$_.ParentProcessId; started=$_.CreationDate.ToUniversalTime().ToString("o"); executable=$_.ExecutablePath } } | ConvertTo-Json -Compress';
     const { stdout } = await exec('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
@@ -142,9 +173,13 @@ async function runDevCommand(command, args, { cwd, env = process.env } = {}) {
       try { await session?.stop(); }
       catch (error) {
         console.error(`[tauri-dev] Cleanup failed: ${error.message}`);
-        if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
         code = 1;
       } finally {
+        // If the snapshot failed or missed the root, its live ChildProcess
+        // handle would otherwise keep the supervisor alive indefinitely.
+        if (session && child.exitCode === null && child.signalCode === null) {
+          child.kill('SIGKILL');
+        }
         process.off('SIGINT', interrupt); process.off('SIGTERM', terminate);
       }
       resolve(code);
@@ -157,4 +192,4 @@ async function runDevCommand(command, args, { cwd, env = process.env } = {}) {
   });
 }
 
-module.exports = { SESSION_ENV, parseUnixProcesses, createDevProcessSession, runDevCommand };
+module.exports = { SESSION_ENV, parseUnixProcesses, parseLinuxStat, createDevProcessSession, runDevCommand };
