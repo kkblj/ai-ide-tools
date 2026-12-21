@@ -10,6 +10,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [1.5.4] - 2026-12-21
+
+### Fixed
+
+- On Windows, T3 Code now uses directory junctions when symbolic links are unavailable for shared Codex sessions. Setup reports failures and preserves conflicting files.
+- Improved Windows regression coverage for reserved ports, session file locks, TLS certificate rejection and WebSocket retries.
+
 ## [1.5.3] - 2026-12-21
 
 ### Fixed
