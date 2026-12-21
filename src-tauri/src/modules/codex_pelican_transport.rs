@@ -3,6 +3,9 @@
 pub const PELICAN_DELIVERY_INSTRUCTIONS: &str = "Follow the output format requested by the user. For HTML or SVG creation tasks, return a complete standalone HTML document without Markdown fences or external dependencies. For other tasks, answer directly in the requested format; do not wrap plain text or JSON in HTML. Do not use external tools or search.";
 const PELICAN_MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 const PELICAN_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
+// Once text is arriving, a long generation may pause between output bursts.
+// The outer operation deadline still bounds the whole request.
+const PELICAN_OUTPUT_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 const PELICAN_TOTAL_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 static PELICAN_PREPARATION_SLOTS: std::sync::LazyLock<Arc<tokio::sync::Semaphore>> =
     std::sync::LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(6)));
@@ -511,9 +514,14 @@ async fn pelican_chat_inner(
                 truncate_diagnostic_text(&detail, 1200)
             ));
         }
-        let result = pelican_consume_response(response, PELICAN_IDLE_TIMEOUT, &on_delta)
-            .await
-            .map_err(|error| pelican_safe_error(&account, &error))?;
+        let result = pelican_consume_with_idle_limits(
+            response,
+            PELICAN_IDLE_TIMEOUT,
+            PELICAN_OUTPUT_IDLE_TIMEOUT,
+            &on_delta,
+        )
+        .await
+        .map_err(|error| pelican_safe_error(&account, &error))?;
         return Ok(result);
     }
     Err("PELICAN_STREAM_INCOMPLETE: Agent Identity task rejected after refresh".into())
@@ -542,22 +550,35 @@ fn pelican_redact_error(account: &CodexAccount, raw: &str) -> String {
 }
 
 async fn pelican_consume_response(
-    mut response: reqwest::Response,
+    response: reqwest::Response,
     idle_timeout: Duration,
+    on_delta: &impl Fn(String),
+) -> Result<PelicanChatOutput, String> {
+    pelican_consume_with_idle_limits(response, idle_timeout, idle_timeout, on_delta).await
+}
+
+async fn pelican_consume_with_idle_limits(
+    mut response: reqwest::Response,
+    initial_idle: Duration,
+    output_idle: Duration,
     on_delta: &impl Fn(String),
 ) -> Result<PelicanChatOutput, String> {
     let quota = pelican_quota_snapshot_from_headers(response.headers());
     let mut decoder = PelicanSseDecoder::default();
-    while let Some(chunk) = timeout(idle_timeout, response.chunk())
-        .await
-        .map_err(|_| {
-            format!(
-                "PELICAN_TIMEOUT: stage=waiting for SSE data; received_bytes={}",
-                decoder.received
-            )
-        })?
-        .map_err(|error| pelican_stream_read_error(error, "reading SSE data"))?
-    {
+    loop {
+        let idle_timeout = if decoder.reply.is_empty() { initial_idle } else { output_idle };
+        let Some(chunk) = timeout(idle_timeout, response.chunk())
+            .await
+            .map_err(|_| {
+                format!(
+                    "PELICAN_TIMEOUT: stage=waiting for SSE data; received_bytes={}; output_bytes={}; idle_ms={}; protocol={:?}",
+                    decoder.received, decoder.reply.len(), idle_timeout.as_millis(), response.version()
+                )
+            })?
+            .map_err(|error| pelican_stream_read_error(error, "reading SSE data"))?
+        else {
+            break;
+        };
         for part in chunk.chunks(64 * 1024) {
             decoder.push(part, on_delta)?;
             tokio::task::yield_now().await;

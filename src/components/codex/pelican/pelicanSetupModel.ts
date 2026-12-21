@@ -11,6 +11,10 @@ export function defaultPelicanConcurrency(accountCount: number): number {
   return Math.min(CODEX_PELICAN_MAX_CONCURRENCY, Math.max(1, Math.floor(accountCount)));
 }
 
+export function defaultCodexPelicanConcurrency(accountCount: number): number {
+  return Math.min(3, defaultPelicanConcurrency(accountCount));
+}
+
 export function pelicanAccountContext(
   account: Pick<CodexAccount, 'account_name' | 'organization_id' | 'account_id'> | undefined,
   accountId: string,

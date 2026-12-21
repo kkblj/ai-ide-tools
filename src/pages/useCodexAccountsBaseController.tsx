@@ -1140,7 +1140,7 @@ export function useCodexAccountsBaseController() {
         },
         {
           value: "auth_json",
-          label: t("codex.exportFormat.authJson", "auth.json"),
+          label: t("codex.exportFormat.authJson", "Codex auth.json"),
         },
         {
           value: "sub2api",
@@ -1148,7 +1148,7 @@ export function useCodexAccountsBaseController() {
         },
         {
           value: "cpa",
-          label: t("codex.exportFormat.cpa", "cpa"),
+          label: t("codex.exportFormat.cpa", "EasyCLIProxyAPI (CPA)"),
         },
       ],
       [t],
@@ -1410,9 +1410,9 @@ export function useCodexAccountsBaseController() {
       setFormattedSavingExportJson(true);
       try {
         clearExportModalError();
-        const fileName = buildExportFileName(
-          buildCodexExportFileNameBase(exportFileNameBase, exportFormat),
-        );
+        const fileName = exportFormat === "cpa" || exportFormat === "auth_json"
+          ? formattedExportContent.fileNameBase + ".json"
+          : buildExportFileName(formattedExportContent.fileNameBase);
         const savedPath = await saveJsonFile(
           formattedExportJsonContent,
           fileName,
@@ -1432,7 +1432,7 @@ export function useCodexAccountsBaseController() {
       }
     }, [
       clearExportModalError,
-      exportFileNameBase,
+      formattedExportContent.fileNameBase,
       exportFormat,
       formattedExportDocuments.length,
       formattedExportJsonContent,
@@ -1450,7 +1450,7 @@ export function useCodexAccountsBaseController() {
           clearExportModalError();
           const savedPath = await saveJsonFile(
             jsonContent,
-            buildExportFileName(fileNameBase),
+            fileNameBase + ".json",
           );
           if (savedPath) {
             setFormattedExportSavedPath(savedPath);
@@ -1498,14 +1498,19 @@ export function useCodexAccountsBaseController() {
         }
 
         for (const document of formattedExportDocuments) {
-          const targetPath = joinFilePath(
-            selected,
-            buildExportFileName(document.fileNameBase),
-          );
-          await invoke("save_text_file", {
-            path: targetPath,
-            content: document.jsonContent,
-          });
+          for (let n = 1; ; n++) {
+            const suffix = n === 1 ? "" : "-" + n;
+            try {
+              await invoke("save_text_file", {
+                path: joinFilePath(selected, document.fileNameBase + suffix + ".json"),
+                content: document.jsonContent,
+                noClobber: true,
+              });
+              break;
+            } catch (error) {
+              if (String(error) !== "EXPORT_FILE_EXISTS" || n >= 1000) throw error;
+            }
+          }
         }
 
         setFormattedExportSavedPath(selected);

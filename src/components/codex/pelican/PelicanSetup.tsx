@@ -10,7 +10,7 @@ import { CODEX_PELICAN_MAX_CONCURRENCY } from '../../../types/codexPelican';
 import { SingleSelectDropdown } from '../../SingleSelectDropdown';
 import { ModalErrorMessage, useModalErrorState } from '../../ModalErrorMessage';
 import { pelicanError } from './pelicanUtils';
-import { defaultPelicanConcurrency, parsePelicanConcurrency, pelicanAccountContext } from './pelicanSetupModel';
+import { defaultCodexPelicanConcurrency, parsePelicanConcurrency, pelicanAccountContext } from './pelicanSetupModel';
 import { getCachedCodexWakeupPresets, setCachedCodexWakeupPresets } from './pelicanModelCache';
 import { PelicanAccountSummary } from './PelicanAccountSummary';
 import { PELICAN_BENCHMARKS, PELICAN_BENCHMARK_IDS, pelicanBenchmark, pelicanBenchmarkLabel, type PelicanBenchmark } from './pelicanBenchmarks';
@@ -32,7 +32,7 @@ export function PelicanSetup({ mask }: { mask: (value: string) => string }) {
   const setModel = (model: string) => updateDraft({model});
   const setPrompt = (prompt: string) => updateDraft({prompt});
   const setEffort = (effort: string) => updateDraft({effort});
-  const [concurrency, setConcurrency] = useState(() => String(providerMode ? draft.concurrency : defaultPelicanConcurrency(initialIds.length)));
+  const [concurrency, setConcurrency] = useState(() => String(providerMode ? draft.concurrency : defaultCodexPelicanConcurrency(initialIds.length)));
   const concurrencyManuallyEdited = useRef(false);
   const [search, setSearch] = useState('');
   const [presets, setPresets] = useState<CodexWakeupModelPreset[]>(getCachedCodexWakeupPresets);
@@ -55,7 +55,7 @@ export function PelicanSetup({ mask }: { mask: (value: string) => string }) {
   useEffect(() => {
     if (providerMode) return;
     if (!concurrencyManuallyEdited.current) {
-      setConcurrency(String(defaultPelicanConcurrency(selectedIds.length)));
+      setConcurrency(String(defaultCodexPelicanConcurrency(selectedIds.length)));
     }
   }, [selectedIds.length, providerMode]);
 

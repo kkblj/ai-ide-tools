@@ -680,11 +680,7 @@ export function transformCodexExportJson(
     return JSON.stringify(payload, null, 2);
   }
 
-  if (accounts.some(hasAgentIdentity)) {
-    throw new Error('CPA format does not support Codex Agent Identity accounts');
-  }
-
-  const cpaPayload = accounts.map((account) => toPortableTokenStorage(account, options));
+  const cpaPayload = accounts.map((account) => toCpaStorage(account, options));
   const normalizedPayload = cpaPayload.length === 1 ? cpaPayload[0] : cpaPayload;
   return JSON.stringify(normalizedPayload, null, 2);
 }
@@ -712,19 +708,18 @@ function resolveCpaDocumentLabel(account: CodexAccount, index: number): string {
   );
 }
 
-function buildCpaDocumentFileNameBase(
-  baseName: string,
-  account: CodexAccount,
-  index: number,
-): string {
-  const label = sanitizeFileNameSegment(
-    account.email?.trim() || resolveAccountId(account) || account.id,
-    `account_${index + 1}`,
-  );
-  const accountIdSuffix = sanitizeFileNameSegment(resolveAccountId(account), '');
-  const suffix =
-    accountIdSuffix && accountIdSuffix !== label ? `_${accountIdSuffix.slice(-6)}` : '';
-  return `${baseName}_${String(index + 1).padStart(2, '0')}_${label}${suffix}`;
+function toCpaStorage(account: CodexAccount, options: CodexExportBuildOptions) {
+  if (hasAgentIdentity(account)) {
+    throw new Error('CPA format does not support Codex Agent Identity accounts');
+  }
+  if (isCodexApiKeyAccount(account) || !account.tokens?.access_token?.trim()) {
+    throw new Error('CPA export requires an OAuth access token');
+  }
+  const plan = resolvePlanType(account);
+  return {
+    ...toPortableTokenStorage(account, options),
+    ...(plan ? { plan_type: plan, chatgpt_plan_type: plan } : {}),
+  };
 }
 
 export function buildCodexExportContent(
@@ -737,10 +732,23 @@ export function buildCodexExportContent(
   const accounts = parseCockpitToolsCodexExport(rawJson);
   const splitPerAccount = format === 'cpa' || format === 'auth_json';
 
+  const usedNames = new Set<string>();
+  function accountFileName(account: CodexAccount, index: number) {
+    const fallback = `account_${index + 1}`;
+    let label = sanitizeFileNameSegment(
+      account.email?.trim() || resolveAccountId(account) || account.id, fallback,
+    ).slice(0, 150).replace(/^\.+|\.+$/g, '') || fallback;
+    if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(label)) label = '_' + label;
+    let name = label;
+    for (let n = 2; usedNames.has(name.toLowerCase()); n++) name = `${label}-${n}`;
+    usedNames.add(name.toLowerCase());
+    return format === 'auth_json' ? name + '.auth' : name;
+  }
+
   if (!splitPerAccount || accounts.length <= 1) {
     return {
       type: 'single',
-      fileNameBase,
+      fileNameBase: splitPerAccount && accounts[0] ? accountFileName(accounts[0], 0) : fileNameBase,
       jsonContent: transformCodexExportJson(rawJson, format, options),
     };
   }
@@ -752,7 +760,7 @@ export function buildCodexExportContent(
       documents: accounts.map((account, index) => ({
         id: `${account.id || resolveAccountId(account) || 'auth_account'}_${index}`,
         label: resolveCpaDocumentLabel(account, index),
-        fileNameBase: buildCpaDocumentFileNameBase(fileNameBase, account, index),
+        fileNameBase: accountFileName(account, index),
         jsonContent: JSON.stringify(toOfficialAuthJson(account), null, 2),
       })),
     };
@@ -764,8 +772,8 @@ export function buildCodexExportContent(
     documents: accounts.map((account, index) => ({
       id: `${account.id || resolveAccountId(account) || 'cpa_account'}_${index}`,
       label: resolveCpaDocumentLabel(account, index),
-      fileNameBase: buildCpaDocumentFileNameBase(fileNameBase, account, index),
-      jsonContent: JSON.stringify(toPortableTokenStorage(account, options), null, 2),
+      fileNameBase: accountFileName(account, index),
+      jsonContent: JSON.stringify(toCpaStorage(account, options), null, 2),
     })),
   };
 }

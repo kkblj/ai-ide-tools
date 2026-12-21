@@ -558,9 +558,41 @@ pub async fn windows_elevated_close_processes(pids: Vec<u32>) -> Result<u32, Str
     .map_err(|error| format!("WINDOWS_ELEVATION_TASK_FAILED: {}", error))?
 }
 
+fn save_new_export(path: &std::path::Path, content: &str) -> Result<(), String> {
+    use std::io::Write;
+    let parent = path.parent().ok_or("Missing export directory")?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+    temp.write_all(content.as_bytes()).map_err(|e| e.to_string())?;
+    temp.as_file().sync_all().map_err(|e| e.to_string())?;
+    temp.persist_noclobber(path).map_err(|e| {
+        if e.error.kind() == std::io::ErrorKind::AlreadyExists {
+            "EXPORT_FILE_EXISTS".to_string()
+        } else {
+            e.error.to_string()
+        }
+    })?;
+    Ok(())
+}
+
+#[test]
+fn new_export_never_overwrites_an_existing_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("account.json");
+    save_new_export(&file, "first").unwrap();
+    assert_eq!(save_new_export(&file, "next").unwrap_err(), "EXPORT_FILE_EXISTS");
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "first");
+}
+
 /// 保存文本文件
 #[tauri::command]
-pub async fn save_text_file(path: String, content: String) -> Result<(), String> {
+pub async fn save_text_file(
+    path: String,
+    content: String,
+    no_clobber: Option<bool>,
+) -> Result<(), String> {
+    if no_clobber.unwrap_or(false) {
+        return save_new_export(std::path::Path::new(&path), &content);
+    }
     modules::atomic_write::write_string_atomic(std::path::Path::new(&path), &content)
 }
 

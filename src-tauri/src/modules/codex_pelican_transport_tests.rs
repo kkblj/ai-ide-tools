@@ -468,3 +468,36 @@ fn completed_response_empty_metadata_keeps_existing_success_semantics() {
         .unwrap();
     assert_eq!(decoder.finish(&|_| {}).unwrap().reply, "<html/>");
 }
+
+#[tokio::test]
+async fn pelican_eight_paused_streams_resume_without_a_second_request() {
+    assert!(PELICAN_OUTPUT_IDLE_TIMEOUT > PELICAN_IDLE_TIMEOUT);
+    let mut tasks = tokio::task::JoinSet::new();
+    for index in 0..8 {
+        tasks.spawn(async move {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = [0; 4096];
+                socket.read(&mut request).await.unwrap();
+                let first = json!({"type":"response.output_text.delta","delta":"<html>"});
+                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {first}\n\n").as_bytes()).await.unwrap();
+                tokio::time::sleep(Duration::from_millis(450)).await;
+                let last = json!({"type":"response.output_text.delta","delta":format!("{index}</html>")});
+                let end = json!({"type":"response.completed","response":{"status":"completed"}});
+                socket.write_all(format!("data: {last}\n\ndata: {end}\n\n").as_bytes()).await.unwrap();
+            });
+            let response = reqwest::Client::builder().no_proxy().build().unwrap()
+                .get(format!("http://{address}/")).send().await.unwrap();
+            let output = pelican_consume_with_idle_limits(
+                response, Duration::from_millis(200), Duration::from_secs(3), &|_| {},
+            ).await.unwrap();
+            assert_eq!(output.reply, format!("<html>{index}</html>"));
+            server.await.unwrap();
+        });
+    }
+    while let Some(result) = tasks.join_next().await {
+        result.unwrap();
+    }
+}
