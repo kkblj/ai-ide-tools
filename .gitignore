@@ -53,11 +53,14 @@ docs/plugin-architecture-proposal.md
 
 sidecars/mihomo/bin/
 
-# Excluded from upload: build outputs, QA/test artifacts, release binaries, stray files
+# Keep test sources, fixtures and runners tracked. Ignore generated reports only.
 .qa/
-tests/
-*.test.*
-scripts/release/frontend-guard-tests/
+/coverage/
+/test-results/
+/playwright-report/
+__pycache__/
+
+# Release binaries and local outputs
 release-assets/
 portable-assets/
 *.zip
@@ -70,4 +73,3 @@ build*.log
 
 docs/qa-*.txt
 docs/*test-checklist.md
-scripts/test-*-browser.cjs

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-const { existsSync, readdirSync, realpathSync, statSync } = require("node:fs");
+const { readdirSync, realpathSync, statSync } = require("node:fs");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 
@@ -26,10 +26,6 @@ function collectTests(dir) {
 // Explicit paths select related tests. With no arguments, retain the full
 // suite used by CI and existing callers.
 const paths = process.argv.slice(2);
-if (paths.length === 0 && !existsSync(path.resolve("tests"))) {
-  console.log("No tests directory found, skipping TypeScript tests.");
-  process.exit(0);
-}
 const roots = paths.length > 0 ? paths : ["src", "tests"];
 let files;
 try {
@@ -41,8 +37,8 @@ try {
   process.exit(1);
 }
 if (files.length === 0) {
-  console.log("No TypeScript test files found, skipping TypeScript tests.");
-  process.exit(0);
+  console.error("No TypeScript test files found in " + roots.join(", "));
+  process.exit(1);
 }
 
 console.log(`Running ${files.length} TypeScript test files.`);
