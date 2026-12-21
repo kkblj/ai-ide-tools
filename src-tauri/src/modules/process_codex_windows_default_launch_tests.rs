@@ -280,7 +280,19 @@ fn discovery_reads_actual_gui_id_and_rejects_runner_traversal_and_ambiguity() {
 }
 
 #[test]
-fn default_instance_isolates_electron_user_data_dir_per_account_and_matches_default_process() {
+#[cfg(target_os = "windows")]
+fn windows_default_uses_system_singleton_and_ignores_skydive() {
+    assert_eq!(resolve_codex_default_account_app_user_data_dir(Some("acct-a")), None);
+    assert!(is_codex_windows_main_process_command_line("ChatGPT.exe type=click&tag=123"));
+    assert!(!is_codex_windows_main_process_command_line("ChatGPT.exe --open-skydive"));
+    assert!(!is_codex_windows_main_process_command_line("ChatGPT.exe --OPEN-SKYDIVE=true"));
+    assert!(!is_codex_windows_main_process_command_line("ChatGPT.exe --type=utility"));
+    assert!(build_codex_windows_profile_args(&["--user-data-dir=old".into()], None)
+        .iter().all(|arg| !arg.starts_with("--user-data-dir")));
+}
+
+#[test]
+fn legacy_account_profiles_still_match_default_process() {
     let _lock = crate::modules::test_support::env_lock()
         .lock()
         .unwrap_or_else(|err| err.into_inner());

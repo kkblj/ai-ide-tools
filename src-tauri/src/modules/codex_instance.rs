@@ -529,6 +529,8 @@ pub fn delete_default_account_app_user_data_dir(account_id: &str) -> Result<(), 
     if metadata.file_type().is_symlink() {
         return Err(format!("拒绝删除符号链接目录: {}", dir.display()));
     }
+    // Resolve only the verified compatibility junction, retaining nested link checks.
+    let dir = modules::data_paths::without_compatibility_alias(&dir);
     if modules::instance_storage_cleanup::path_has_link_ancestor(&dir)? {
         return Err(format!("拒绝删除包含链接祖先的账号隔离目录: {}", dir.display()));
     }

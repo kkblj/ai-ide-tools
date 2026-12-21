@@ -40,8 +40,7 @@ pub fn start_codex_default_prepared_with_egress(
     )
 }
 
-/// 在保留默认 `CODEX_HOME`（~/.codex）的同时，按绑定账号为 Electron 分配独立的
-/// `user-data-dir`，避免切号后跨账号复用 Cookies / Storage / 设备标识。
+/// Windows 默认实例与系统激活共用 Electron 目录，其他平台按绑定账号隔离。
 pub fn start_codex_default_prepared_with_egress_for_account(
     extra_args: &[String],
     prepared_home: &Path,
@@ -59,6 +58,11 @@ pub fn start_codex_default_prepared_with_egress_for_account(
 }
 
 fn resolve_codex_default_account_app_user_data_dir(account_id: Option<&str>) -> Option<PathBuf> {
+    // Windows toast and Store activations use the system Electron singleton.
+    // Keep legacy profiles discoverable, but never create a second lock here.
+    if cfg!(target_os = "windows") {
+        return None;
+    }
     let profile_key =
         crate::modules::codex_instance::resolve_default_account_profile_key(account_id)?;
     match crate::modules::codex_instance::get_default_account_app_user_data_dir(&profile_key) {

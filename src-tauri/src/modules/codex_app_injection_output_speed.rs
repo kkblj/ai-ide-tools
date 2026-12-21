@@ -167,6 +167,23 @@ pub(super) fn binding_snapshot(profile: &Path) -> Result<Option<String>, String>
         field(&metadata.dev().to_le_bytes());
         field(&metadata.ino().to_le_bytes());
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::{
+            Foundation::HANDLE,
+            Storage::FileSystem::{GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION},
+        };
+        // NTFS can preserve creation time when a database is replaced by name.
+        let file = std::fs::File::open(&path).map_err(|e| e.to_string())?;
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: file owns the handle for the call and info is writable.
+        unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle() as _), &mut info) }
+            .map_err(|e| e.to_string())?;
+        field(&info.dwVolumeSerialNumber.to_le_bytes());
+        field(&info.nFileIndexHigh.to_le_bytes());
+        field(&info.nFileIndexLow.to_le_bytes());
+    }
     field(format!("{:?}", metadata.created().ok()).as_bytes());
     Ok(Some(format!("{:x}", hash.finalize())))
 }

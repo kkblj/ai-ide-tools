@@ -162,7 +162,9 @@ fn sync_lease(data_dir: &Path) -> Result<std::fs::File, String> {
         match FileExt::try_lock_exclusive(&lock) {
             Ok(()) => return Ok(lock),
             Err(error)
-                if error.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline =>
+                if (error.kind() == std::io::ErrorKind::WouldBlock
+                    || error.raw_os_error() == fs2::lock_contended_error().raw_os_error())
+                    && Instant::now() < deadline =>
             {
                 std::thread::sleep(Duration::from_millis(50));
             }

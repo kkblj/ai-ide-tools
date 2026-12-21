@@ -415,6 +415,12 @@ fn build_migration_manifest(
     };
 
     collect_root(current_root.clone(), PathBuf::new(), "managed")?;
+    // Windows may report a child of a regular file as merely missing.
+    // Verify the historical data root before declaring the migration complete.
+    let data_root = account::get_data_dir()?;
+    if !data_root.is_dir() {
+        return Err(format!("历史备份数据目录不可用: {}", data_root.display()));
+    }
     for (source, root) in legacy_backup_roots() {
         if normalize_comparison_path(&root) == normalize_comparison_path(&current_root) {
             continue;

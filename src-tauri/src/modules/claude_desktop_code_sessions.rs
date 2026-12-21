@@ -233,7 +233,7 @@ mod tests {
         }))
         .unwrap();
         fs::write(&path, &bytes).unwrap();
-        fs::File::open(path)
+        fs::OpenOptions::new().write(true).open(path)
             .unwrap()
             .set_modified(UNIX_EPOCH + Duration::from_millis(mtime))
             .unwrap();

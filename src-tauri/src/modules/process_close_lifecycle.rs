@@ -2015,7 +2015,7 @@ fn try_collect_codex_process_entries_from_powershell(
             return Err("Windows 进程探测返回空命令行".into());
         }
         let dir = extract_user_data_dir_from_command_line(cmdline);
-        if is_helper_command_line(&lower) || lower.contains("crashpad_handler") {
+        if !is_codex_windows_main_process_command_line(&lower) {
             if let Some(dir) = dir {
                 child_user_data_by_parent.entry(parent_pid).or_insert(dir);
             }
@@ -2185,8 +2185,7 @@ fn collect_codex_process_snapshot_from_sysinfo(
             continue;
         }
         let dir = extract_user_data_dir(process.cmd());
-        if !args_line.is_empty()
-            && (is_helper_command_line(&args_line) || args_line.contains("crashpad_handler"))
+        if !is_codex_windows_main_process_command_line(&args_line)
         {
             if let (Some(parent_pid), Some(dir)) = (process.parent(), dir) {
                 child_user_data_by_parent
@@ -2252,10 +2251,8 @@ fn collect_codex_main_process_entries_from_sysinfo_fast(
         if args_line.trim().is_empty() {
             continue;
         }
-        if !args_line.is_empty()
-            && (is_helper_command_line(&args_line)
-                || args_line.contains("crashpad_handler")
-                || is_codex_windows_resource_process_command_line(&args_line))
+        if !is_codex_windows_main_process_command_line(&args_line)
+            || is_codex_windows_resource_process_command_line(&args_line)
         {
             continue;
         }
