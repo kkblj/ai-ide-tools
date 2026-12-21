@@ -1,6 +1,6 @@
 [package]
 name = "ai-ide-tools"
-version = "1.5.5"
+version = "1.5.6"
 description = "AI IDE Tools"
 authors = ["ai-ide-tools"]
 license = "CC-BY-NC-SA-4.0"

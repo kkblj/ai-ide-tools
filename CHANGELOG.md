@@ -10,6 +10,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [1.5.6] - 2026-12-21
+
+- Support the separate webview.asar in newer Codex builds, including Rspack manifest parsing and content security policy checks.
+- Track renamed Linux development processes by executable and kernel start time, and bound shutdown waits in tests.
+- Combine Windows, Linux and macOS packaging, preflight checks and SHA256 generation in one workflow.
+
 ## [1.5.5] - 2026-12-21
 
 ### Fixed
