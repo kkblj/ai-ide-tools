@@ -708,6 +708,21 @@ function resolveCpaDocumentLabel(account: CodexAccount, index: number): string {
   );
 }
 
+function buildCpaDocumentFileNameBase(
+  baseName: string,
+  account: CodexAccount,
+  index: number,
+): string {
+  const label = sanitizeFileNameSegment(
+    account.email?.trim() || resolveAccountId(account) || account.id,
+    `account_${index + 1}`,
+  );
+  const accountIdSuffix = sanitizeFileNameSegment(resolveAccountId(account), '');
+  const suffix =
+    accountIdSuffix && accountIdSuffix !== label ? `_${accountIdSuffix.slice(-6)}` : '';
+  return `${baseName}_${String(index + 1).padStart(2, '0')}_${label}${suffix}`;
+}
+
 function toCpaStorage(account: CodexAccount, options: CodexExportBuildOptions) {
   if (hasAgentIdentity(account)) {
     throw new Error('CPA format does not support Codex Agent Identity accounts');
@@ -733,7 +748,7 @@ export function buildCodexExportContent(
   const splitPerAccount = format === 'cpa' || format === 'auth_json';
 
   const usedNames = new Set<string>();
-  function accountFileName(account: CodexAccount, index: number) {
+  function authFileName(account: CodexAccount, index: number) {
     const fallback = `account_${index + 1}`;
     let label = sanitizeFileNameSegment(
       account.email?.trim() || resolveAccountId(account) || account.id, fallback,
@@ -742,13 +757,13 @@ export function buildCodexExportContent(
     let name = label;
     for (let n = 2; usedNames.has(name.toLowerCase()); n++) name = `${label}-${n}`;
     usedNames.add(name.toLowerCase());
-    return format === 'auth_json' ? name + '.auth' : name;
+    return name + '.auth';
   }
 
   if (!splitPerAccount || accounts.length <= 1) {
     return {
       type: 'single',
-      fileNameBase: splitPerAccount && accounts[0] ? accountFileName(accounts[0], 0) : fileNameBase,
+      fileNameBase: format === 'auth_json' && accounts[0] ? authFileName(accounts[0], 0) : fileNameBase,
       jsonContent: transformCodexExportJson(rawJson, format, options),
     };
   }
@@ -760,7 +775,7 @@ export function buildCodexExportContent(
       documents: accounts.map((account, index) => ({
         id: `${account.id || resolveAccountId(account) || 'auth_account'}_${index}`,
         label: resolveCpaDocumentLabel(account, index),
-        fileNameBase: accountFileName(account, index),
+        fileNameBase: authFileName(account, index),
         jsonContent: JSON.stringify(toOfficialAuthJson(account), null, 2),
       })),
     };
@@ -772,7 +787,7 @@ export function buildCodexExportContent(
     documents: accounts.map((account, index) => ({
       id: `${account.id || resolveAccountId(account) || 'cpa_account'}_${index}`,
       label: resolveCpaDocumentLabel(account, index),
-      fileNameBase: accountFileName(account, index),
+      fileNameBase: buildCpaDocumentFileNameBase(fileNameBase, account, index),
       jsonContent: JSON.stringify(toCpaStorage(account, options), null, 2),
     })),
   };

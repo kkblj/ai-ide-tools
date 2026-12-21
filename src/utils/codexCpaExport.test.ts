@@ -8,13 +8,16 @@ const account = {
   tokens: { access_token: 'access', refresh_token: 'refresh', id_token: 'id' },
 };
 
-test('CPA exports flat OAuth fields and email names, including duplicate emails', () => {
+test('CPA exports flat OAuth fields and preserves original filenames, including duplicate emails', () => {
   const single = buildCodexExportContent(JSON.stringify([account]), 'cpa', 'accounts');
   assert.equal(single.type, 'single');
-  assert.equal(single.fileNameBase, account.email);
+  assert.equal(single.fileNameBase, 'accounts_cpa');
   const result = buildCodexExportContent(JSON.stringify([account, account]), 'cpa', 'accounts');
   assert.equal(result.type, 'multiple');
-  assert.deepEqual(result.documents.map(d => d.fileNameBase), [account.email, account.email + '-2']);
+  assert.deepEqual(result.documents.map(d => d.fileNameBase), [
+    'accounts_cpa_01_a+b@example.org_org',
+    'accounts_cpa_02_a+b@example.org_org',
+  ]);
   const data = JSON.parse(result.documents[0].jsonContent);
   assert.equal(data.email, account.email);
   assert.equal(data.access_token, 'access');

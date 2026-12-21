@@ -1410,7 +1410,7 @@ export function useCodexAccountsBaseController() {
       setFormattedSavingExportJson(true);
       try {
         clearExportModalError();
-        const fileName = exportFormat === "cpa" || exportFormat === "auth_json"
+        const fileName = exportFormat === "auth_json"
           ? formattedExportContent.fileNameBase + ".json"
           : buildExportFileName(formattedExportContent.fileNameBase);
         const savedPath = await saveJsonFile(
@@ -1450,7 +1450,7 @@ export function useCodexAccountsBaseController() {
           clearExportModalError();
           const savedPath = await saveJsonFile(
             jsonContent,
-            fileNameBase + ".json",
+            exportFormat === "cpa" ? buildExportFileName(fileNameBase) : fileNameBase + ".json",
           );
           if (savedPath) {
             setFormattedExportSavedPath(savedPath);
@@ -1468,6 +1468,7 @@ export function useCodexAccountsBaseController() {
       },
       [
         clearExportModalError,
+        exportFormat,
         formattedSavingExportDocumentId,
         reportExportModalError,
         saveJsonFile,
@@ -1498,11 +1499,14 @@ export function useCodexAccountsBaseController() {
         }
 
         for (const document of formattedExportDocuments) {
+          const filename = exportFormat === "cpa"
+            ? buildExportFileName(document.fileNameBase)
+            : document.fileNameBase + ".json";
           for (let n = 1; ; n++) {
             const suffix = n === 1 ? "" : "-" + n;
             try {
               await invoke("save_text_file", {
-                path: joinFilePath(selected, document.fileNameBase + suffix + ".json"),
+                path: joinFilePath(selected, filename.replace(/\.json$/, suffix + ".json")),
                 content: document.jsonContent,
                 noClobber: true,
               });
@@ -1526,6 +1530,7 @@ export function useCodexAccountsBaseController() {
       }
     }, [
       clearExportModalError,
+      exportFormat,
       formattedBatchSavingExportJson,
       formattedExportDocuments,
       reportExportModalError,
