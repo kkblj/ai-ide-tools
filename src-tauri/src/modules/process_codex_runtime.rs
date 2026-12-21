@@ -2,25 +2,25 @@
 // 通过 include! 保持原 modules::process 作用域和平台分支行为。
 /// 启动 Codex 默认桌面实例，保留用户配置的数据目录。
 pub fn start_codex_default(extra_args: &[String]) -> Result<u32, String> {
-    start_codex_default_internal(extra_args, false, &CodexLaunchProxy::Inherit, None)
+    start_codex_default_internal(extra_args, false, &CodexLaunchProxy::Inherit, None, None)
 }
 
 pub fn start_codex_default_fast_after_close(extra_args: &[String]) -> Result<u32, String> {
-    start_codex_default_internal(extra_args, true, &CodexLaunchProxy::Inherit, None)
+    start_codex_default_internal(extra_args, true, &CodexLaunchProxy::Inherit, None, None)
 }
 
 pub fn start_codex_default_with_egress(
     extra_args: &[String],
     launch_proxy: &CodexLaunchProxy,
 ) -> Result<u32, String> {
-    start_codex_default_internal(extra_args, false, launch_proxy, None)
+    start_codex_default_internal(extra_args, false, launch_proxy, None, None)
 }
 
 pub fn start_codex_default_fast_after_close_with_egress(
     extra_args: &[String],
     launch_proxy: &CodexLaunchProxy,
 ) -> Result<u32, String> {
-    start_codex_default_internal(extra_args, true, launch_proxy, None)
+    start_codex_default_internal(extra_args, true, launch_proxy, None, None)
 }
 
 /// The launch transaction supplies the same home it used to write credentials/config.
@@ -31,12 +31,77 @@ pub fn start_codex_default_prepared_with_egress(
     fast_after_close: bool,
     launch_proxy: &CodexLaunchProxy,
 ) -> Result<u32, String> {
+    start_codex_default_prepared_with_egress_for_account(
+        extra_args,
+        prepared_home,
+        fast_after_close,
+        launch_proxy,
+        None,
+    )
+}
+
+/// 在保留默认 `CODEX_HOME`（~/.codex）的同时，按绑定账号为 Electron 分配独立的
+/// `user-data-dir`，避免切号后跨账号复用 Cookies / Storage / 设备标识。
+pub fn start_codex_default_prepared_with_egress_for_account(
+    extra_args: &[String],
+    prepared_home: &Path,
+    fast_after_close: bool,
+    launch_proxy: &CodexLaunchProxy,
+    bind_account_id: Option<&str>,
+) -> Result<u32, String> {
     start_codex_default_internal(
         extra_args,
         fast_after_close,
         launch_proxy,
         Some(prepared_home),
+        bind_account_id,
     )
+}
+
+fn resolve_codex_default_account_app_user_data_dir(account_id: Option<&str>) -> Option<PathBuf> {
+    let profile_key =
+        crate::modules::codex_instance::resolve_default_account_profile_key(account_id)?;
+    match crate::modules::codex_instance::get_default_account_app_user_data_dir(&profile_key) {
+        Ok(dir) => {
+            if let Err(error) = std::fs::create_dir_all(&dir) {
+                crate::modules::logger::log_warn(&format!(
+                    "[Codex Start] 创建默认实例账号隔离 Electron 目录失败，回退共享目录: account_id={}, dir={}, error={}",
+                    profile_key,
+                    dir.display(),
+                    error
+                ));
+                return None;
+            }
+            Some(dir)
+        }
+        Err(error) => {
+            crate::modules::logger::log_warn(&format!(
+                "[Codex Start] 解析默认实例账号隔离 Electron 目录失败，回退共享目录: account_id={}, error={}",
+                profile_key, error
+            ));
+            None
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn build_codex_unix_default_launch_args(
+    extra_args: &[String],
+    app_user_data_dir: Option<&Path>,
+) -> Vec<String> {
+    let mut args = Vec::new();
+    let mut input = build_codex_app_launch_args(extra_args).into_iter();
+    while let Some(arg) = input.next() {
+        if arg == "--user-data-dir" {
+            let _ = input.next();
+        } else if !arg.starts_with("--user-data-dir=") {
+            args.push(arg);
+        }
+    }
+    if let Some(dir) = app_user_data_dir {
+        args.push(format!("--user-data-dir={}", dir.to_string_lossy()));
+    }
+    args
 }
 
 fn build_codex_app_launch_args(extra_args: &[String]) -> Vec<String> {
@@ -48,22 +113,21 @@ fn build_codex_app_launch_args(extra_args: &[String]) -> Vec<String> {
         .collect()
 }
 
-fn build_codex_default_launch_args(extra_args: &[String]) -> Vec<String> {
-    #[cfg(target_os = "windows")]
-    {
-        build_codex_windows_profile_args(extra_args, None)
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        build_codex_app_launch_args(extra_args)
-    }
-}
-
 #[cfg(any(test, target_os = "windows"))]
 fn prepare_codex_windows_default_command(
     cmd: &mut Command,
     extra_args: &[String],
     codex_home: Option<&str>,
+) {
+    prepare_codex_windows_default_command_with_profile(cmd, extra_args, codex_home, None);
+}
+
+#[cfg(any(test, target_os = "windows"))]
+fn prepare_codex_windows_default_command_with_profile(
+    cmd: &mut Command,
+    extra_args: &[String],
+    codex_home: Option<&str>,
+    app_user_data_dir: Option<&Path>,
 ) {
     match codex_home {
         Some(home) => {
@@ -73,9 +137,16 @@ fn prepare_codex_windows_default_command(
             cmd.env_remove("CODEX_HOME");
         }
     }
-    cmd.env_remove("CODEX_ELECTRON_USER_DATA_PATH")
-        .env_remove("CODEX_CLI_PATH")
-        .args(build_codex_windows_profile_args(extra_args, None));
+    match app_user_data_dir {
+        Some(dir) => {
+            cmd.env("CODEX_ELECTRON_USER_DATA_PATH", dir);
+        }
+        None => {
+            cmd.env_remove("CODEX_ELECTRON_USER_DATA_PATH");
+        }
+    }
+    cmd.env_remove("CODEX_CLI_PATH")
+        .args(build_codex_windows_profile_args(extra_args, app_user_data_dir));
 }
 
 #[cfg(any(test, target_os = "windows"))]
@@ -120,7 +191,11 @@ fn is_codex_windows_default_process_dir(
         None => true,
         Some(value) => {
             let normalized = normalize_path_for_compare(value);
-            !normalized.is_empty() && default_app_dirs.contains(&normalized)
+            !normalized.is_empty()
+                && (default_app_dirs.contains(&normalized)
+                    || crate::modules::codex_instance::is_default_account_app_user_data_dir(
+                        Path::new(value),
+                    ))
         }
     }
 }
@@ -278,7 +353,16 @@ fn start_codex_default_internal(
     fast_after_close: bool,
     launch_proxy: &CodexLaunchProxy,
     prepared_home: Option<&Path>,
+    bind_account_id: Option<&str>,
 ) -> Result<u32, String> {
+    let account_app_user_data_dir =
+        resolve_codex_default_account_app_user_data_dir(bind_account_id);
+    if let Some(dir) = account_app_user_data_dir.as_ref() {
+        crate::modules::logger::log_info(&format!(
+            "[Codex Start] default instance isolated electron user-data-dir={}",
+            dir.display()
+        ));
+    }
     #[cfg(not(target_os = "windows"))]
     let _ = (fast_after_close, prepared_home);
 
@@ -290,14 +374,24 @@ fn start_codex_default_internal(
             .or_else(|| resolve_macos_app_root_from_config("codex"));
         let app_root = app_root.ok_or_else(|| app_path_missing_error("codex"))?;
 
-        let args = build_codex_default_launch_args(extra_args);
+        let args = build_codex_unix_default_launch_args(
+            extra_args,
+            account_app_user_data_dir.as_deref(),
+        );
+        let electron_dir_str = account_app_user_data_dir
+            .as_ref()
+            .map(|dir| dir.to_string_lossy().into_owned());
+        let mut env_refs: Vec<(&str, &str)> = Vec::new();
+        if let Some(dir) = electron_dir_str.as_deref() {
+            env_refs.push(("CODEX_ELECTRON_USER_DATA_PATH", dir));
+        }
 
         // 使用 open -n -a 启动默认实例，避免复用已运行的其他 Codex 实例。
         let open_pid = spawn_open_app_with_options_and_env_and_egress(
             &app_root,
             &args,
             true,
-            &[],
+            &env_refs,
             Some(launch_proxy),
         )
         .map_err(|e| format!("启动 Codex 失败: {}", e))?;
@@ -327,6 +421,7 @@ fn start_codex_default_internal(
             fast_after_close,
             launch_proxy,
             prepared_home,
+            account_app_user_data_dir.as_deref(),
         );
     }
 
@@ -336,7 +431,13 @@ fn start_codex_default_internal(
         let mut command = Command::new(&launch_path);
         apply_effective_proxy_env_to_command(&mut command, launch_proxy);
         sanitize_linux_gui_launch_env(&mut command);
-        for arg in build_codex_default_launch_args(extra_args) {
+        if let Some(dir) = account_app_user_data_dir.as_deref() {
+            command.env("CODEX_ELECTRON_USER_DATA_PATH", dir);
+        }
+        for arg in build_codex_unix_default_launch_args(
+            extra_args,
+            account_app_user_data_dir.as_deref(),
+        ) {
             command.arg(arg);
         }
         if should_detach_child() {
@@ -954,7 +1055,11 @@ pub fn close_codex_instances(codex_homes: &[String], timeout_secs: u64) -> Resul
                     let normalized = normalize_path_for_compare(value);
                     !normalized.is_empty()
                         && (target_app_dirs.contains(&normalized)
-                            || (includes_default && current_default_app_dirs.contains(&normalized)))
+                            || (includes_default
+                                && (current_default_app_dirs.contains(&normalized)
+                                    || crate::modules::codex_instance::is_default_account_app_user_data_dir(
+                                        Path::new(value),
+                                    ))))
                 }
                 None => includes_default,
             }

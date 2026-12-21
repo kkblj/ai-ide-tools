@@ -2539,6 +2539,11 @@ fn merge_quota_refresh_state_blocking(
     Ok(())
 }
 
+fn is_unauthorized_quota_error(err: &crate::error::AppError) -> bool {
+    let text = err.to_string();
+    text.contains("401 Unauthorized") || text.contains("API 错误: 401")
+}
+
 /// 配额查询，并在查询前确保 Token 有效
 /// skip_cache: 是否跳过缓存，单个账号刷新应传 true
 pub async fn fetch_quota_with_fresh_token(
@@ -2573,18 +2578,69 @@ pub async fn fetch_quota_with_fresh_token(
         }
     };
 
+    let mut refreshed_token = false;
     if !same_oauth_credentials(&token, &expected_token) {
         account.token = token;
         merge_quota_refresh_state(account, &expected_token).await?;
         expected_token = account.token.clone();
+        refreshed_token = true;
     }
 
     let verification_pending = account.quota_error.as_ref().is_some_and(|error| {
         error.reason.as_deref() == Some("VALIDATION_REQUIRED") || error.validation_url.is_some()
     });
-    let (metadata, result) = modules::quota::fetch_quota_for_token(
+    let (mut metadata, mut result) = modules::quota::fetch_quota_for_token(
         &account.token, &account.email, skip_cache || verification_pending,
     ).await;
+
+    // If the upstream rejects an apparently unexpired access_token with 401,
+    // force a fresh OAuth token exchange once and retry the quota query.
+    if !refreshed_token
+        && result.as_ref().is_err_and(is_unauthorized_quota_error)
+        && !account.token.refresh_token.trim().is_empty()
+    {
+        modules::logger::log_warn(&format!(
+            "[Quota] {} 返回 401 Unauthorized，强制刷新 OAuth Token 后重试",
+            account.email
+        ));
+        match oauth::refresh_access_token_with_client(
+            &account.token.refresh_token,
+            account.token.oauth_client_key.as_deref(),
+        )
+        .await
+        {
+            Ok(response) => {
+                account.token = oauth::build_refreshed_token(&account.token, response);
+                merge_quota_refresh_state(account, &expected_token).await?;
+                expected_token = account.token.clone();
+                let (retry_meta, retry_res) =
+                    modules::quota::fetch_quota_for_token(&account.token, &account.email, true)
+                        .await;
+                metadata = retry_meta;
+                result = retry_res;
+            }
+            Err(e) => {
+                if e.contains("invalid_grant") {
+                    account.disabled = true;
+                    account.disabled_at = Some(chrono::Utc::now().timestamp());
+                    account.disabled_reason = Some(format!("invalid_grant: {}", e));
+                }
+                account.quota_error = Some(QuotaErrorInfo {
+                    code: None,
+                    message: format!("OAuth error: {}", e),
+                    reason: if e.contains("invalid_grant") {
+                        Some("invalid_grant".to_string())
+                    } else {
+                        None
+                    },
+                    validation_url: None,
+                    timestamp: chrono::Utc::now().timestamp(),
+                });
+                merge_quota_refresh_state(account, &expected_token).await?;
+                return Err(AppError::OAuth(e));
+            }
+        }
+    }
     // loadCodeAssist and the quota endpoints are separate requests. Persist any
     // project data it returned even if fetching model quotas subsequently failed.
     apply_project_metadata(&mut account.token, &metadata);
@@ -2629,20 +2685,30 @@ pub async fn fetch_quota_with_fresh_token(
                     ));
                     account.disabled_reason = Some("subscription_required".to_string());
                 }
-            } else if !is_stale {
-                account.quota_error = None;
-                // 配额获取成功且无部分错误，且非历史缓存兜底，如果之前是 verification_required / subscription_required，自动解除
-                if account.disabled_reason.as_deref() == Some("verification_required")
-                    || account.disabled_reason.as_deref() == Some("subscription_required")
-                {
-                    modules::logger::log_info(&format!(
-                        "账号配额获取成功，自动解除状态: email={}, reason={:?}",
-                        account.email, account.disabled_reason
-                    ));
-                    account.disabled_reason = None;
-                    if account.disabled {
-                        account.disabled = false;
-                        account.disabled_at = None;
+            } else {
+                let previous_requires_fresh_summary = account.quota_error.as_ref().is_some_and(|error| {
+                    modules::quota::is_explicit_quota_denial(
+                        error.reason.as_deref(),
+                        error.validation_url.as_deref(),
+                    )
+                });
+                if !is_stale || !previous_requires_fresh_summary {
+                    account.quota_error = None;
+                }
+                if !is_stale {
+                    // 配额获取成功且无部分错误，且非历史缓存兜底，如果之前是 verification_required / subscription_required，自动解除
+                    if account.disabled_reason.as_deref() == Some("verification_required")
+                        || account.disabled_reason.as_deref() == Some("subscription_required")
+                    {
+                        modules::logger::log_info(&format!(
+                            "账号配额获取成功，自动解除状态: email={}, reason={:?}",
+                            account.email, account.disabled_reason
+                        ));
+                        account.disabled_reason = None;
+                        if account.disabled {
+                            account.disabled = false;
+                            account.disabled_at = None;
+                        }
                     }
                 }
             }

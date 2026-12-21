@@ -29,6 +29,7 @@ const TOKEN_ENDPOINT: &str = "https://auth.openai.com/oauth/token";
 const SCOPES: &str =
     "openid profile email offline_access api.connectors.read api.connectors.invoke";
 const ORIGINATOR: &str = "Codex Desktop";
+const DEFAULT_CODEX_OAUTH_APP_VERSION: &str = "26.820.60940";
 const OAUTH_CALLBACK_PORT: u16 = 1455;
 #[cfg(feature = "desktop")]
 const OAUTH_PORT_IN_USE_CODE: &str = "CODEX_OAUTH_PORT_IN_USE";
@@ -51,23 +52,39 @@ const DEVICE_TIMEOUT_SECONDS: u64 = 15 * 60;
 const DEVICE_DEFAULT_POLL_SECONDS: u64 = 5;
 #[cfg(feature = "desktop")]
 const DEVICE_REQUEST_TIMEOUT_SECONDS: u64 = 25;
+const TOKEN_REFRESH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(25);
 
 pub fn get_callback_port() -> u16 {
     OAUTH_CALLBACK_PORT
 }
 
+fn codex_desktop_user_agent() -> String {
+    let os_type = match std::env::consts::OS {
+        "macos" => "Mac OS",
+        "windows" => "Windows",
+        "linux" => "Linux",
+        value => value,
+    };
+    let arch = match std::env::consts::ARCH {
+        "aarch64" => "arm64",
+        value => value,
+    };
+    let os_version = sysinfo::System::os_version().unwrap_or_default();
+    let os_label = if os_version.trim().is_empty() {
+        os_type.to_string()
+    } else {
+        format!("{} {}", os_type, os_version.trim())
+    };
+    format!(
+        "{}/{} ({}; {})",
+        ORIGINATOR, DEFAULT_CODEX_OAUTH_APP_VERSION, os_label, arch
+    )
+}
+
 fn apply_codex_auth_identity_headers(request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
     request
-        .header(
-            "User-Agent",
-            format!(
-                "{}/{} ({}; {})",
-                ORIGINATOR,
-                env!("CARGO_PKG_VERSION"),
-                std::env::consts::OS,
-                std::env::consts::ARCH
-            ),
-        )
+        .header("Accept", "application/json")
+        .header("User-Agent", codex_desktop_user_agent())
         .header("originator", ORIGINATOR)
 }
 
@@ -344,16 +361,28 @@ async fn request_device_user_code() -> Result<(String, String, u64), String> {
     ))
 }
 
-#[cfg(feature = "desktop")]
-fn clear_oauth_state_for_login_id(login_id: &str) {
-    let should_clear = OAUTH_STATE
-        .lock()
-        .unwrap()
-        .as_ref()
-        .is_some_and(|state| state.login_id == login_id);
-    if should_clear {
-        set_oauth_state(None);
+fn clear_oauth_state_where<F>(predicate: F)
+where
+    F: FnOnce(&OAuthState) -> bool,
+{
+    let removed = {
+        let mut guard = OAUTH_STATE.lock().unwrap();
+        if guard.as_ref().is_some_and(predicate) {
+            guard.take().is_some()
+        } else {
+            false
+        }
+    };
+    if removed {
+        let guard = OAUTH_STATE.lock().unwrap();
+        if guard.is_none() {
+            persist_state_to_disk(None);
+        }
     }
+}
+
+fn clear_oauth_state_for_login_id(login_id: &str) {
+    clear_oauth_state_where(|state| state.login_id == login_id);
 }
 
 #[cfg(feature = "desktop")]
@@ -483,8 +512,17 @@ async fn poll_device_token(
 #[cfg(feature = "desktop")]
 pub async fn start_device_auth(app: AppHandle) -> Result<CodexDeviceAuthStartResponse, String> {
     hydrate_oauth_state_if_missing();
-    if OAUTH_STATE.lock().unwrap().is_some() {
-        return Err("Codex OAuth 登录会话已存在，请先取消当前流程".to_string());
+    {
+        let now = now_timestamp();
+        let mut guard = OAUTH_STATE.lock().unwrap();
+        if let Some(state) = guard.as_ref() {
+            if state.expires_at <= now {
+                guard.take();
+                persist_state_to_disk(None);
+            } else {
+                return Err("Codex OAuth 登录会话已存在，请先取消当前流程".to_string());
+            }
+        }
     }
     let (device_auth_id, user_code, interval) = request_device_user_code().await?;
     let login_id = generate_base64url_token();
@@ -595,15 +633,7 @@ fn to_start_response(state: &OAuthState) -> CodexOAuthLoginStartResponse {
 }
 
 fn clear_oauth_state_if_matches(expected_state: &str, expected_login_id: &str) {
-    let should_clear = {
-        let oauth_state = OAUTH_STATE.lock().unwrap();
-        oauth_state
-            .as_ref()
-            .is_some_and(|s| s.state == expected_state && s.login_id == expected_login_id)
-    };
-    if should_clear {
-        set_oauth_state(None);
-    }
+    clear_oauth_state_where(|s| s.state == expected_state && s.login_id == expected_login_id);
 }
 
 #[cfg(feature = "desktop")]
@@ -615,6 +645,11 @@ pub async fn start_oauth_login(
         let oauth_state = OAUTH_STATE.lock().unwrap();
         if let Some(state) = oauth_state.as_ref() {
             if state.expires_at <= now_timestamp() {
+                let expected_state = state.state.clone();
+                let expected_login_id = state.login_id.clone();
+                drop(oauth_state);
+                clear_oauth_state_if_matches(&expected_state, &expected_login_id);
+            } else if state.device_auth_id.is_some() {
                 let expected_state = state.state.clone();
                 let expected_login_id = state.login_id.clone();
                 drop(oauth_state);
@@ -899,7 +934,11 @@ async fn exchange_code_for_token_internal(
     exchange_redirect_uri: Option<&str>,
 ) -> Result<CodexTokens, String> {
     let redirect_uri = resolve_exchange_redirect_uri(port, exchange_redirect_uri);
-    let client = reqwest::Client::new();
+    let client = reqwest::Client::builder()
+        .connect_timeout(TOKEN_REFRESH_TIMEOUT)
+        .timeout(TOKEN_REFRESH_TIMEOUT)
+        .build()
+        .map_err(|e| format!("创建 Token 交换客户端失败: {}", e))?;
 
     let params = [
         ("grant_type", "authorization_code"),
@@ -1036,7 +1075,7 @@ pub async fn complete_oauth_login(login_id: &str) -> Result<CodexTokens, String>
         }
     };
 
-    set_oauth_state(None);
+    clear_oauth_state_for_login_id(login_id);
 
     logger::log_info(&format!(
         "Codex OAuth 完成并清理状态: attempt_id={}, login_id={}, duration_ms={}",
@@ -1095,6 +1134,12 @@ pub fn submit_callback_url(login_id: &str, callback_url: &str) -> Result<(), Str
         if state.login_id != login_id {
             return Err("OAuth loginId 不匹配".to_string());
         }
+        if state.device_auth_id.is_some() {
+            return Err("设备码登录不支持手动提交回调链接".to_string());
+        }
+        if state.expires_at <= now_timestamp() {
+            return Err("OAuth 登录已超时，请重新发起授权".to_string());
+        }
         (state.state.clone(), state.port)
     };
 
@@ -1126,6 +1171,12 @@ pub fn submit_callback_url(login_id: &str, callback_url: &str) -> Result<(), Str
         .ok_or_else(|| "OAuth 状态不存在，请重新发起授权".to_string())?;
     if current.login_id != login_id {
         return Err("OAuth loginId 不匹配".to_string());
+    }
+    if current.device_auth_id.is_some() {
+        return Err("设备码登录不支持手动提交回调链接".to_string());
+    }
+    if current.expires_at <= now_timestamp() {
+        return Err("OAuth 登录已超时，请重新发起授权".to_string());
     }
     current.code = Some(code);
     persist_state_to_disk(Some(current));
@@ -1182,7 +1233,14 @@ pub fn is_id_token_refresh_due(id_token: &str) -> bool {
 }
 
 pub fn is_token_expired(access_token: &str) -> bool {
-    is_jwt_token_expired(access_token)
+    let token = access_token.trim();
+    if token.is_empty() {
+        return true;
+    }
+    if token.split('.').count() != 3 {
+        return !token.starts_with("at-");
+    }
+    is_jwt_token_expired(token)
 }
 
 pub async fn refresh_access_token(refresh_token: &str) -> Result<CodexTokens, String> {
@@ -1222,7 +1280,15 @@ pub async fn refresh_access_token_with_fallback(
     refresh_token: &str,
     current_id_token: Option<&str>,
 ) -> Result<CodexTokens, String> {
-    let client = reqwest::Client::new();
+    let refresh_token = refresh_token.trim();
+    if refresh_token.is_empty() {
+        return Err("Codex 登录授权缺少 refresh_token，无法自动续期，请重新登录。".into());
+    }
+    let client = reqwest::Client::builder()
+        .connect_timeout(TOKEN_REFRESH_TIMEOUT)
+        .timeout(TOKEN_REFRESH_TIMEOUT)
+        .build()
+        .map_err(|e| format!("创建 Token 刷新客户端失败: {}", e))?;
 
     logger::log_info("Codex Token 刷新中...");
 
@@ -1305,6 +1371,24 @@ mod tests {
         let header = URL_SAFE_NO_PAD.encode(r#"{"alg":"none","typ":"JWT"}"#);
         let payload = URL_SAFE_NO_PAD.encode(serde_json::json!({ "exp": exp }).to_string());
         format!("{}.{}.sig", header, payload)
+    }
+
+    #[test]
+    fn oauth_refresh_headers_use_official_codex_desktop_user_agent() {
+        let ua = super::codex_desktop_user_agent();
+        assert!(
+            ua.starts_with(&format!("{}/{} (", ORIGINATOR, super::DEFAULT_CODEX_OAUTH_APP_VERSION)),
+            "unexpected Codex Desktop User-Agent: {ua}"
+        );
+        let request = super::apply_codex_auth_identity_headers(
+            reqwest::Client::new().post(super::TOKEN_ENDPOINT),
+        )
+        .build()
+        .expect("build refresh request");
+        assert_eq!(
+            request.headers().get("accept").and_then(|v| v.to_str().ok()),
+            Some("application/json")
+        );
     }
 
     #[test]

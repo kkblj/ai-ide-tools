@@ -854,7 +854,8 @@
     "openrouter": "OpenRouter",
     "opencode": "OpenCode",
     "usageStats": "Статистика",
-    "deepseek": "DeepSeek"
+    "deepseek": "DeepSeek",
+    "doubao": "Doubao"
   },
   "sponsors": {
     "pageTitle": "Спонсоры",
@@ -1972,6 +1973,7 @@
       "description": "Меняется только фон приложения. Карточки аккаунтов и элементы управления сохраняют свой вид.",
       "presets": "Варианты фона",
       "default": "Стандартный",
+      "plain": "Однотонный",
       "mist": "Туман",
       "forest": "Лес",
       "dusk": "Сумерки",
@@ -2102,7 +2104,8 @@
     "filter": {
       "all": "Все ({{count}})",
       "pro": "ПРО ({{count}})",
-      "ultra": "УЛЬТРА ({{count}})"
+      "ultra": "УЛЬТРА ({{count}})",
+      "abnormal": "Проблемы"
     },
     "filters": {
       "all": "Все"
@@ -2209,8 +2212,11 @@
     "defaultGroup": "Группа по умолчанию",
     "actions": {
       "viewDetails": "Подробнее",
+      "detailsShort": "Детали",
+      "moreShort": "Ещё",
       "viewError": "Просмотреть ошибку",
       "switch": "Переключить аккаунт",
+      "switchShort": "Сменить",
       "switchTo": "Переключиться на этот аккаунт",
       "delete": "Удалить",
       "deleteSelected": "Удалить выбранные",
@@ -2354,6 +2360,14 @@
     "exportError": "Ошибка экспорта: {{error}}",
     "exportModal": {
       "title": "Экспорт JSON"
+    },
+    "exportFormat": {
+      "label": "Формат экспорта",
+      "json": "Формат JSON",
+      "rt": "RT-токены (.txt)",
+      "rtSummary": "Всего {{count}} RT (по одному в строке), можно скопировать или сохранить как .txt-файл.",
+      "rtSummaryWithSkipped": "Извлечено {{count}} RT (по одному в строке, .txt); пропущено аккаунтов без Refresh Token: {{skipped}}.",
+      "rtEmpty": "Ни у одного из выбранных аккаунтов нет действительного Refresh Token (например, аккаунты в ожидании авторизации), поэтому экспорт RT невозможен."
     },
     "importJsonFailed": "Ошибка импорта JSON: {{error}}",
     "importJsonHint": "Импортируйте файл Qoder JSON, экспортированный из этого инструмента.",
@@ -10365,6 +10379,117 @@
       "fromFileDesc": "Выберите резервную копию DeepSeek JSON или файл с полями api_key / token",
       "emptyJson": "Вставьте содержимое JSON",
       "importingJson": "Импорт аккаунтов DeepSeek из JSON..."
+    }
+  },
+  "doubao": {
+    "addAccount": "Добавить аккаунт Doubao",
+    "quickLogin": "Новое окно входа",
+    "quickLoginTooltip": "Создать изолированный профиль и сразу открыть окно входа Doubao",
+    "syncAllTooltip": "Синхронизировать статус активных окон Doubao",
+    "search": "Поиск по имени Doubao, UID, заметке или тегу...",
+    "flowNotice": {
+      "title": "Справка по изолированному мульти-входу Doubao (нажмите для раскрытия)",
+      "desc": "Каждому аккаунту Doubao выделяется отдельная папка браузера (изолированные cookie и хранилище), что позволяет работать с несколькими аккаунтами одновременно без конфликтов.",
+      "entryLabel": "Адрес по умолчанию:"
+    },
+    "sessions": {
+      "runningCount": "Активно изолированных окон Doubao: {{count}}",
+      "closeAll": "Закрыть все окна"
+    },
+    "filter": {
+      "label": "Фильтр статуса",
+      "all": "Все аккаунты",
+      "loggedIn": "Выполнен вход",
+      "pending": "Ожидает входа",
+      "running": "Окно открыто",
+      "allTags": "Все теги"
+    },
+    "sort": {
+      "label": "Сортировка",
+      "createdAt": "По дате создания",
+      "lastLoginAt": "По последнему входу"
+    },
+    "status": {
+      "loggedIn": "В системе",
+      "pending": "Ожидает входа",
+      "expired": "Сессия истекла",
+      "running": "Открыто"
+    },
+    "card": {
+      "sessionLabel": "Токен сессии",
+      "notLoggedIn": "Вход ещё не выполнен",
+      "cookies": "Сохранённых Cookie",
+      "lastLogin": "Последний вход"
+    },
+    "table": {
+      "account": "Аккаунт",
+      "status": "Статус входа",
+      "session": "Токен сессии",
+      "lastLogin": "Последний вход"
+    },
+    "actions": {
+      "focusWindow": "Показать окно",
+      "openChat": "Открыть Doubao",
+      "loginWindow": "Войти в Doubao",
+      "syncSession": "Синхронизировать сессию",
+      "closeWindow": "Закрыть окно",
+      "editProfile": "Переименовать / заметка",
+      "resetSession": "Сбросить сессию"
+    },
+    "empty": {
+      "title": "Аккаунтов Doubao пока нет",
+      "filtered": "Нет аккаунтов по текущему фильтру",
+      "desc": "Создайте изолированную среду браузера для каждого аккаунта Doubao для одновременного входа без конфликта cookie или импортируйте Cookie / SessionID.",
+      "quickLoginBtn": "Открыть окно входа Doubao"
+    },
+    "tabs": {
+      "webview": "Изолированное окно",
+      "cookie": "Импорт Cookie / SessionID",
+      "import": "Импорт JSON"
+    },
+    "add": {
+      "webviewDesc": "Создаёт изолированный профиль браузера и открывает Doubao. После входа в окне статус синхронизируется автоматически.",
+      "labelField": "Имя аккаунта (необязательно)",
+      "labelPlaceholder": "напр.: Основной / Рабочий",
+      "noteField": "Заметка (необязательно)",
+      "notePlaceholder": "Укажите назначение аккаунта",
+      "openLoginBtn": "Создать и открыть окно Doubao",
+      "creatingWindow": "Создание профиля и открытие окна Doubao..."
+    },
+    "cookie": {
+      "desc": "Вставьте Cookie Doubao (с sessionid), JSON-массив cookie или по одному sessionid в строке.",
+      "inputLabel": "Ввод Cookie / SessionID",
+      "detectedCount": "Распознано учётных данных: {{count}}",
+      "detectedEmpty": "Ожидание sessionid...",
+      "placeholder": "Вставьте sessionid=xxxx; uid_tt=xxxx (по одному в строке) или JSON cookie",
+      "invalid": "Не найдено действительных sessionid или Cookie Doubao.",
+      "importing": "Импорт аккаунтов Doubao: {{count}}...",
+      "success": "Успешно импортировано аккаунтов Doubao: {{count}}",
+      "partial": "Импорт завершён: успешно {{success}}, ошибок {{fail}}",
+      "importBtn": "Импортировать аккаунт",
+      "batchImportBtn": "Пакетный импорт ({{count}})"
+    },
+    "import": {
+      "desc": "Восстановление нескольких аккаунтов Doubao из JSON-резервной копии этого приложения.",
+      "placeholder": "Вставьте JSON-массив аккаунтов Doubao..."
+    },
+    "edit": {
+      "title": "Редактировать аккаунт Doubao",
+      "label": "Имя аккаунта",
+      "nickname": "Ник / телефон (необязательно)",
+      "note": "Заметка"
+    },
+    "reset": {
+      "title": "Очистить изолированную сессию",
+      "confirm": "Очистить изолированные cookie и кэш для «{{name}}»? Карточка аккаунта сохранится."
+    },
+    "messages": {
+      "openFailed": "Не удалось открыть окно Doubao: {{error}}",
+      "windowOpened": "Открыто изолированное окно входа для «{{name}}».",
+      "syncLoggedIn": "Обнаружен активный вход для «{{name}}» (cookie зашифрованы и сохранены).",
+      "syncPending": "Вход для «{{name}}» пока не обнаружен. Сначала войдите в открытом окне.",
+      "syncedAll": "Синхронизирован статус активных окон Doubao: {{count}}.",
+      "sessionReset": "Изолированный кэш сессии очищен для «{{name}}»."
     }
   }
 }

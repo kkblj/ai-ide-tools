@@ -200,7 +200,7 @@ function buildWindowsPortableArchive({ releaseDir, outputDir, version, executabl
   const releaseRoot = path.resolve(releaseDir);
   const executablePath = findExecutable(releaseRoot, executable && path.resolve(executable));
   const files = collectPortableFiles({ releaseDir: releaseRoot, executablePath });
-  const archiveRoot = `AI-IDE-Tools_${version}_x64-portable`;
+  const archiveRoot = `AI.IDE.Tools_${version}_x64-portable`;
   const entries = files.map((file) => ({
     sourcePath: file.sourcePath,
     archivePath: path.join(archiveRoot, file.archivePath),

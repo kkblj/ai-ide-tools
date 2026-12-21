@@ -6,7 +6,7 @@ const REQUIRED_EMPTY_FIELDS = ['access_token', 'github_access_token', 'copilot_t
 const PRIVATE_FIELDS = [
   'refresh_token', 'id_token', 'api_key', 'auth_raw', 'windsurf_api_key', 'windsurf_auth_token',
   'devin_auth1_token', 'devin_session_token', 'api_extra_env', 'claude_config_raw', 'claude_credentials_raw',
-  'clerk_session_token',
+  'clerk_session_token', 'session_id', 'cookie_header',
 ];
 
 function selectScalars(value: unknown, keys: string[]): Record<string, unknown> | undefined {

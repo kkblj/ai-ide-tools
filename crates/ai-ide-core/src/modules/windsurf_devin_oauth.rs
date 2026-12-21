@@ -615,10 +615,12 @@ pub async fn full_refresh_from_auth1(auth1_token: &str) -> Result<DevinFullRefre
 // ========== 工具 ==========
 
 fn truncate(s: &str, max: usize) -> String {
-    if s.len() <= max {
+    let total_chars = s.chars().count();
+    if total_chars <= max {
         s.to_string()
     } else {
-        format!("{}...({} more chars)", &s[..max], s.len() - max)
+        let prefix: String = s.chars().take(max).collect();
+        format!("{}...({} more chars)", prefix, total_chars - max)
     }
 }
 

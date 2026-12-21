@@ -24,6 +24,7 @@ const TRAY_MIGRATED_PLATFORM_IDS: PlatformId[] = [
   'workbuddy_ai',
   'minimaxcode',
   'deepseek',
+  'doubao',
 ];
 const DEFAULT_CODEBUDDY_GROUP_ID = 'codebuddy-suite';
 const DEFAULT_ANTIGRAVITY_GROUP_ID = 'antigravity-suite';
@@ -638,6 +639,9 @@ function normalizeGroupName(raw: unknown, fallbackPlatform: PlatformId): string 
   }
   if (fallbackPlatform === 'minimaxcode') {
     return 'MiniMax Code';
+  }
+  if (fallbackPlatform === 'doubao') {
+    return '豆包';
   }
   if (fallbackPlatform === 'qoder') {
     return 'Qoder';

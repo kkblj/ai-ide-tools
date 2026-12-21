@@ -3,8 +3,8 @@ use super::{
     provider_account_index::{self, provider_index},
 };
 use crate::models::{
-    claude, codebuddy, deepseek, github_copilot, grok, minimax_code, qoder, t3code, workbuddy,
-    zcode, zed,
+    claude, codebuddy, deepseek, doubao, github_copilot, grok, minimax_code, qoder, t3code,
+    workbuddy, zcode, zed,
 };
 use std::{collections::VecDeque, path::Path};
 
@@ -58,6 +58,14 @@ provider_index!(
     None
 );
 
+provider_index!(
+    crate::models::doubao::DoubaoAccountIndex,
+    crate::models::doubao::DoubaoAccountSummary,
+    "doubao",
+    false,
+    None
+);
+
 pub(crate) fn schedule_all() -> Result<(), String> {
     schedule_root(&super::account::get_data_dir()?);
     Ok(())
@@ -91,6 +99,7 @@ fn schedule_root(root: &Path) {
         batch::<zed::ZedAccountIndex>(root, "zed_accounts.json"),
         batch::<minimax_code::MinimaxCodeAccountIndex>(root, "minimax_code_accounts.json"),
         batch::<deepseek::DeepSeekAccountIndex>(root, "deepseek_accounts.json"),
+        batch::<doubao::DoubaoAccountIndex>(root, "doubao_accounts.json"),
         batch::<grok::GrokAccountIndex>(root, "grok_accounts.json"),
         batch::<zcode::ZcodeAccountIndex>(root, "zcode_accounts.json"),
         batch::<t3code::T3CodeAccountIndex>(root, "t3code_accounts.json"),

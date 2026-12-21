@@ -128,20 +128,28 @@ pub fn is_gcp_enterprise_client(client_key: Option<&str>) -> bool {
     lower == BUILTIN_GCP_CLIENT_KEY || lower.contains("gcp") || lower.contains("vertex")
 }
 
+fn resolve_runtime_oauth_value(env_key: &str, fallback: &str) -> String {
+    std::env::var(env_key)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| fallback.to_string())
+}
+
 fn configured_clients() -> Vec<OAuthClientConfig> {
     let mut clients = vec![
         OAuthClientConfig {
             key: DEFAULT_OAUTH_CLIENT_KEY.to_string(),
             label: "Antigravity (Standard / Personal)".to_string(),
-            client_id: CLIENT_ID.to_string(),
-            client_secret: CLIENT_SECRET.to_string(),
+            client_id: resolve_runtime_oauth_value("GOOGLE_CLIENT_ID", CLIENT_ID),
+            client_secret: resolve_runtime_oauth_value("GOOGLE_CLIENT_SECRET", CLIENT_SECRET),
             is_builtin: true,
         },
         OAuthClientConfig {
             key: BUILTIN_GCP_CLIENT_KEY.to_string(),
             label: "Google Cloud / Vertex AI (Enterprise)".to_string(),
-            client_id: GCP_CLIENT_ID.to_string(),
-            client_secret: GCP_CLIENT_SECRET.to_string(),
+            client_id: resolve_runtime_oauth_value("GCP_CLIENT_ID", GCP_CLIENT_ID),
+            client_secret: resolve_runtime_oauth_value("GCP_CLIENT_SECRET", GCP_CLIENT_SECRET),
             is_builtin: true,
         },
     ];
@@ -583,7 +591,7 @@ pub async fn ensure_fresh_token(
     Ok(build_refreshed_token(current_token, response))
 }
 
-fn build_refreshed_token(
+pub(crate) fn build_refreshed_token(
     current_token: &crate::models::TokenData,
     response: TokenResponse,
 ) -> crate::models::TokenData {

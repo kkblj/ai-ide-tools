@@ -472,7 +472,284 @@ pub(crate) async fn prepare_account_for_quota_query_with_runtime_snapshot(
             .unwrap_or_else(|| "账号需要重新授权".to_string()));
     }
 
+    if official_runtime_has_account {
+        logger::log_info(&format!(
+            "Codex 额度查询检测到官方客户端正在使用此账号，暂缓 refresh_token 轮换: account_id={}",
+            account.id
+        ));
+        return Err(
+            "官方 ChatGPT/Codex 客户端正在使用此账号；为避免重复轮换 refresh_token，Cockpit Tools 已暂停该账号刷新。"
+                .to_string(),
+        );
+    }
+
     perform_managed_token_refresh(account, "额度查询前 access_token 已过期", false).await
+}
+
+const RECENT_SWITCH_UNAUTHORIZED_GRACE_SECONDS: i64 = 90;
+const REUSED_REFRESH_TOKEN_FAILURE_TTL_SECONDS: i64 = 60;
+
+static REUSED_REFRESH_TOKEN_FAILURES: std::sync::LazyLock<Mutex<HashMap<String, (String, i64)>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn refresh_token_sha256_hex(refresh_token: &str) -> String {
+    format!("{:x}", Sha256::digest(refresh_token.trim().as_bytes()))
+}
+
+fn record_reused_refresh_token_failure(account_id: &str, refresh_token: &str) {
+    let trimmed = refresh_token.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let fingerprint = refresh_token_sha256_hex(trimmed);
+    let now = now_timestamp();
+    let mut guard = REUSED_REFRESH_TOKEN_FAILURES
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    guard.retain(|_, (_, recorded_at)| {
+        now.saturating_sub(*recorded_at) < REUSED_REFRESH_TOKEN_FAILURE_TTL_SECONDS
+    });
+    guard.insert(account_id.to_string(), (fingerprint, now));
+}
+
+fn clear_reused_refresh_token_failure(account_id: &str) {
+    let mut guard = REUSED_REFRESH_TOKEN_FAILURES
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    guard.remove(account_id);
+}
+
+fn has_recent_reused_refresh_token_failure(account_id: &str, refresh_token: Option<&str>) -> bool {
+    let Some(trimmed) = refresh_token.map(str::trim).filter(|value| !value.is_empty()) else {
+        return false;
+    };
+    let fingerprint = refresh_token_sha256_hex(trimmed);
+    let now = now_timestamp();
+    let mut guard = REUSED_REFRESH_TOKEN_FAILURES
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    match guard.get(account_id) {
+        Some((recorded_fp, recorded_at))
+            if *recorded_fp == fingerprint
+                && now.saturating_sub(*recorded_at) < REUSED_REFRESH_TOKEN_FAILURE_TTL_SECONDS =>
+        {
+            true
+        }
+        Some(_) => {
+            guard.remove(account_id);
+            false
+        }
+        None => false,
+    }
+}
+
+pub(crate) enum CodexUnauthorizedRecovery {
+    Recovered(CodexAccount),
+    DeferredToRunningClient,
+    Failed(String),
+}
+
+fn has_recovered_access_token(account: &CodexAccount, observed_access_token: &str) -> bool {
+    let current = account.tokens.access_token.trim();
+    !current.is_empty()
+        && current != observed_access_token.trim()
+        && !codex_oauth::is_token_expired(current)
+}
+
+fn sync_account_from_all_authority_sources_for_recovery(
+    account: &mut CodexAccount,
+    process_entries: &[(u32, Option<String>)],
+) {
+    if let Err(error) = sync_account_from_live_authority_sources_with_entries(account, process_entries) {
+        logger::log_warn(&format!(
+            "Codex 401 恢复同步运行态官方凭据失败: account_id={}, error={}",
+            account.id, error
+        ));
+    }
+    if let Err(error) = sync_account_from_authority_sources_with_entries(account, process_entries) {
+        logger::log_warn(&format!(
+            "Codex 401 恢复同步投影目录官方凭据失败: account_id={}, error={}",
+            account.id, error
+        ));
+    }
+}
+
+/// 当配额/订阅接口返回 401 时执行受控自愈：
+/// 1. 复用账号库中已由并发刷新/重新授权写入的新 access_token；
+/// 2. 回捞官方客户端/投影目录刚刚轮换的新凭据；
+/// 3. 若官方运行态正持有该账号，短暂等待一次落盘回捞；不抢跑轮换其 refresh_token，
+///    且刚切号窗口内返回 `DeferredToRunningClient` 避免误标为 `requires_reauth`；
+/// 4. 若无官方运行态持有，仅执行一次 `force=false` 受管刷新（禁止二次强刷触发 reused）。
+pub(crate) async fn recover_account_after_unauthorized(
+    account_id: &str,
+    observed_generation: u64,
+    observed_access_token: &str,
+    reason: &str,
+) -> Result<CodexUnauthorizedRecovery, String> {
+    recover_account_after_unauthorized_with_snapshot(
+        account_id,
+        observed_generation,
+        observed_access_token,
+        reason,
+        None,
+        std::time::Duration::from_millis(800),
+    )
+    .await
+}
+
+async fn recover_account_after_unauthorized_with_snapshot(
+    account_id: &str,
+    _observed_generation: u64,
+    observed_access_token: &str,
+    reason: &str,
+    injected_snapshot: Option<CodexQuotaRuntimeSnapshot>,
+    retry_wait: std::time::Duration,
+) -> Result<CodexUnauthorizedRecovery, String> {
+    let lock = codex_token_lock_for(account_id);
+    let _guard = lock.lock().await;
+    let Some(mut account) = load_account(account_id) else {
+        return Ok(CodexUnauthorizedRecovery::Failed(format!(
+            "账号不存在: {}",
+            account_id
+        )));
+    };
+    if account.is_api_key_auth()
+        || account.is_agent_identity_auth()
+        || account.is_web_session_auth()
+    {
+        return Ok(CodexUnauthorizedRecovery::Failed(String::new()));
+    }
+    if has_recovered_access_token(&account, observed_access_token) {
+        return Ok(CodexUnauthorizedRecovery::Recovered(account));
+    }
+
+    let _file_guard =
+        acquire_codex_token_refresh_file_lock(account_id, "unauthorized-recovery").await?;
+    account = match load_account(account_id) {
+        Some(loaded) => loaded,
+        None => {
+            return Ok(CodexUnauthorizedRecovery::Failed(format!(
+                "账号不存在: {}",
+                account_id
+            )));
+        }
+    };
+    if has_recovered_access_token(&account, observed_access_token) {
+        return Ok(CodexUnauthorizedRecovery::Recovered(account));
+    }
+
+    let runtime_snapshot = match injected_snapshot.clone() {
+        Some(snapshot) => snapshot,
+        None => CodexQuotaRuntimeSnapshot::capture().await?,
+    };
+    sync_account_from_all_authority_sources_for_recovery(
+        &mut account,
+        runtime_snapshot.process_entries(),
+    );
+    if has_recovered_access_token(&account, observed_access_token) {
+        logger::log_info(&format!(
+            "Codex 401 恢复：已从官方凭证目录采用新 access_token: account_id={}",
+            account.id
+        ));
+        return Ok(CodexUnauthorizedRecovery::Recovered(account));
+    }
+
+    let official_runtime_has_account = runtime_snapshot.has_running_oauth_account(&account.id);
+    let recently_switched = account.last_switched_at.is_some_and(|switched_at| {
+        chrono::Utc::now()
+            .timestamp()
+            .saturating_sub(switched_at)
+            <= RECENT_SWITCH_UNAUTHORIZED_GRACE_SECONDS
+    });
+
+    if official_runtime_has_account {
+        if !retry_wait.is_zero() {
+            tokio::time::sleep(retry_wait).await;
+            if let Some(reloaded) = load_account(account_id) {
+                account = reloaded;
+                if has_recovered_access_token(&account, observed_access_token) {
+                    return Ok(CodexUnauthorizedRecovery::Recovered(account));
+                }
+            }
+            let retry_snapshot = match injected_snapshot {
+                Some(snapshot) => snapshot,
+                None => CodexQuotaRuntimeSnapshot::capture().await?,
+            };
+            sync_account_from_all_authority_sources_for_recovery(
+                &mut account,
+                retry_snapshot.process_entries(),
+            );
+            if has_recovered_access_token(&account, observed_access_token) {
+                logger::log_info(&format!(
+                    "Codex 401 恢复：短暂等待后已从运行中官方客户端采用新 access_token: account_id={}",
+                    account.id
+                ));
+                return Ok(CodexUnauthorizedRecovery::Recovered(account));
+            }
+        }
+        if recently_switched {
+            logger::log_warn(&format!(
+                "Codex 401 恢复：账号刚切换且正由运行中的官方客户端持有，暂缓判定撤销以避免误报或并发轮换: account_id={}",
+                account.id
+            ));
+            return Ok(CodexUnauthorizedRecovery::DeferredToRunningClient);
+        }
+        return Ok(CodexUnauthorizedRecovery::Failed(String::new()));
+    }
+
+    if recently_switched {
+        let refresh_token = account.tokens.refresh_token.clone().unwrap_or_default();
+        let default_owns = tokio::task::spawn_blocking(move || {
+            default_profile_uses_keepalive_token(&get_codex_home(), &refresh_token)
+        })
+        .await
+        .unwrap_or(false);
+        if default_owns {
+            logger::log_warn(&format!(
+                "Codex 401 恢复：账号刚写入默认官方配置目录，等待客户端完成接管，暂缓轮换与误报撤销: account_id={}",
+                account.id
+            ));
+            return Ok(CodexUnauthorizedRecovery::DeferredToRunningClient);
+        }
+    }
+
+    if !account_has_refresh_token(&account) {
+        return Ok(CodexUnauthorizedRecovery::Failed(
+            CODEX_MISSING_REFRESH_TOKEN_REAUTH_REASON.to_string(),
+        ));
+    }
+    if account
+        .reauth_reason
+        .as_deref()
+        .is_some_and(is_server_revoked_refresh_error)
+    {
+        return Ok(CodexUnauthorizedRecovery::Failed(
+            account.reauth_reason.unwrap_or_default(),
+        ));
+    }
+
+    if has_recent_reused_refresh_token_failure(&account.id, account.tokens.refresh_token.as_deref())
+    {
+        logger::log_warn(&format!(
+            "Codex 401 恢复：跳过重复提交刚刚触发 refresh_token_reused 的相同 refresh_token: account_id={}",
+            account.id
+        ));
+        return Ok(CodexUnauthorizedRecovery::Failed(
+            "refresh_token 已被其它客户端或实例使用过且未回捞到新凭据，请重新登录。".to_string(),
+        ));
+    }
+
+    match perform_managed_token_refresh(account, reason, false).await {
+        Ok(refreshed) if has_recovered_access_token(&refreshed, observed_access_token) => {
+            logger::log_info(&format!(
+                "Codex 401 恢复：通过受管 refresh_token 刷新获得新 access_token: account_id={}, generation={}",
+                refreshed.id, refreshed.token_generation
+            ));
+            Ok(CodexUnauthorizedRecovery::Recovered(refreshed))
+        }
+        Ok(_) => Ok(CodexUnauthorizedRecovery::Failed(String::new())),
+        Err(err) => Ok(CodexUnauthorizedRecovery::Failed(err)),
+    }
 }
 
 /// 客户端和后台请求均以 `access_token` 作为刷新依据；`id_token` 仅作为
@@ -986,6 +1263,12 @@ fn persist_refreshed_account(
                 current.subscription_query_next_retry_at = None;
                 current.subscription_query_last_error = None;
             }
+        } else if normalize_optional_ref(current.subscription_active_until.as_deref())
+            != normalize_optional_ref(previous.subscription_active_until.as_deref())
+            && is_subscription_expiry_in_future(current.subscription_active_until.as_deref())
+        {
+            current.subscription_query_last_error = None;
+            current.subscription_query_next_retry_at = None;
         }
         mark_token_chain_updated(current);
     })

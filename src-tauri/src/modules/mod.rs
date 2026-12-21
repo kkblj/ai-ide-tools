@@ -140,6 +140,8 @@ pub mod db;
 pub mod deepseek_account;
 pub mod deepseek_dsh_config;
 pub mod deepseek_oauth;
+pub mod doubao_account;
+pub mod doubao_webview;
 pub mod deferred_account_rewrite;
 pub mod diagnostics;
 pub mod external_import;

@@ -1,8 +1,11 @@
 import { LOCAL_HISTORY_TIMEOUT } from '../hooks/useLocalHistory';
 import { createPortal } from 'react-dom';
-import { Plus, RefreshCw, Upload, Trash2, Rocket, X, Globe, KeyRound, Database, Plug, Copy, Check, LayoutGrid, List, Search, CircleAlert, Info, RotateCw, History, ArrowDownWideNarrow, ArrowUp, ArrowDown, Wrench, Rows3, GripVertical, Eye, EyeOff, BookOpen, FileUp, ExternalLink, FolderOpen, FolderPlus, FileText, ChevronDown, Sparkles, HardDrive, Building2, User, Code2 } from 'lucide-react';
-import * as accountService from '../services/accountService';
+import { Plus, RefreshCw, Upload, Download, Trash2, Rocket, X, Globe, KeyRound, Database, Plug, Copy, Check, LayoutGrid, List, Search, CircleAlert, Info, RotateCw, History, ArrowDownWideNarrow, ArrowUp, ArrowDown, Wrench, Rows3, GripVertical, Eye, EyeOff, BookOpen, FileUp, ExternalLink, FolderOpen, FolderPlus, FileText, ChevronDown, Sparkles, HardDrive, Building2, User, Code2 } from 'lucide-react';
 import { getAntigravityTierBadge, getQuotaClass, formatResetTimeDisplay } from '../utils/account';
+import {
+  maskAntigravityRtPreviewContent,
+  type AntigravityExportFormat,
+} from '../utils/antigravityExportFormats';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { TagEditModal } from '../components/TagEditModal';
 import { ExportJsonModal } from '../components/ExportJsonModal';
@@ -17,12 +20,12 @@ import { FileCorruptedModal } from '../components/FileCorruptedModal';
 import { AccountSelectionToolbar } from '../components/AccountSelectionToolbar';
 import { QuickSettingsPopover } from '../components/QuickSettingsPopover';
 import { PlatformQuotaHistoryButton } from '../components/PlatformQuotaHistoryButton';
-import { MultiSelectFilterDropdown } from '../components/MultiSelectFilterDropdown';
 import { AccountTagFilterDropdown } from '../components/AccountTagFilterDropdown';
+import { VALID_ACCOUNTS_FILTER_VALUE } from '../utils/accountValidityFilter';
 import { getMfaOtpToken } from '../utils/mfaVault';
 import { loadSavedMfaRecords } from '../services/mfaRecoveryService';
 import { ANTIGRAVITY_CLIENT_LABELS, ANTIGRAVITY_DESKTOP_CLIENTS } from '../utils/antigravityRuntimeTarget';
-import type { AccountsFilterType, useAccountsPageController } from "./AccountsPage";
+import type { useAccountsPageController } from "./AccountsPage";
 
 export type AccountsOverviewViewProps = Omit<ReturnType<typeof useAccountsPageController>,
   'launchAccount' | 'closeLaunchDialog' | 'confirmLaunchSwitch'>;
@@ -78,11 +81,12 @@ export function AccountsOverviewView(props: AccountsOverviewViewProps) {
     draggedCustomSortAccountId,
     editingAccountNoteId,
     retryAccountNoteRead,
-    exportAccountIdsRef,
+    exportFormat,
+    exportFormatOptions,
     exporting,
     exportModal,
     exportSelectionCount,
-    exportSensitiveRefreshSeqRef,
+    exportSummary,
     fetchAccountNoteMailPreviewForUrl,
     fileCorruptedError,
     filteredAccounts,
@@ -103,7 +107,10 @@ export function AccountsOverviewView(props: AccountsOverviewViewProps) {
     handleCopyValidationUrl,
     handleCustomSortDragMove,
     handleCustomSortDragStart,
+    handleCloseExportModal,
     handleExport,
+    handleExportFormatChange,
+    handleToggleExportSensitiveNotes,
     handleImportFromAllLocalSources,
     handleImportFromCustomDb,
     handleImportFromExtension,
@@ -131,7 +138,6 @@ export function AccountsOverviewView(props: AccountsOverviewViewProps) {
     hasVisibleAccountGroups,
     importing,
     includeExportSensitiveNotes,
-    includeExportSensitiveNotesRef,
     isCustomSortActive,
     loading,
     locale,
@@ -186,7 +192,6 @@ export function AccountsOverviewView(props: AccountsOverviewViewProps) {
     setDeleteConfirmError,
     setFileCorruptedError,
     setGroupByTag,
-    setIncludeExportSensitiveNotes,
     setMessage,
     setOauthCallbackInput,
     setPendingOAuthEmailError,
@@ -231,7 +236,7 @@ export function AccountsOverviewView(props: AccountsOverviewViewProps) {
     tagDeleteConfirmErrorScrollKey,
     tagFilter,
     tierCounts,
-    tierFilterOptions,
+    toggleAbnormalFilter,
     toggleFilterTypeValue,
     togglePrivacyMode,
     toggleSelectAll,
@@ -244,9 +249,13 @@ export function AccountsOverviewView(props: AccountsOverviewViewProps) {
     wakeupRunning,
   } = props;
 
+  const abnormalCount = tierCounts.VERIFICATION_REQUIRED + tierCounts.TOS_VIOLATION;
+  const isAbnormalActive =
+    filterTypes.includes('VERIFICATION_REQUIRED') || filterTypes.includes('TOS_VIOLATION');
+
   return (
     <>
-      <main className="main-content accounts-page">
+      <main className="main-content accounts-page antigravity-accounts-page">
         <OverviewTabsHeader
           active="overview"
           onNavigate={onNavigate}
@@ -258,11 +267,11 @@ export function AccountsOverviewView(props: AccountsOverviewViewProps) {
           onOpenDetail={() => onNavigate?.('antigravity-usage')}
         />
 
-        {/* 工具栏 */}
-        <div className="toolbar">
-          <div className="toolbar-left">
-            <div className="search-box">
-              <Search size={16} className="search-icon" />
+        {/* 工具栏 - 参考图二风格 */}
+        <div className="toolbar ag-toolbar">
+          <div className="toolbar-left ag-toolbar-left">
+            <div className="search-box ag-search-box">
+              <Search size={15} className="search-icon" />
               <input
                 type="text"
                 placeholder={t('accounts.search')}
@@ -271,41 +280,101 @@ export function AccountsOverviewView(props: AccountsOverviewViewProps) {
               />
             </div>
 
-            <div className="view-switcher">
+            <div className="view-switcher ag-view-switcher">
               <button
-                className={`view-btn ${viewMode === 'compact' ? 'active' : ''}`}
-                onClick={() => handleViewModeChange('compact')}
-                title={t('accounts.view.compact')}
-              >
-                <Rows3 size={16} />
-              </button>
-              <button
+                type="button"
                 className={`view-btn ${viewMode === 'list' ? 'active' : ''}`}
                 onClick={() => handleViewModeChange('list')}
                 title={t('accounts.view.list')}
+                aria-label={t('accounts.view.list')}
               >
-                <List size={16} />
+                <List size={15} />
               </button>
               <button
+                type="button"
                 className={`view-btn ${viewMode === 'grid' ? 'active' : ''}`}
                 onClick={() => handleViewModeChange('grid')}
                 title={t('accounts.view.grid')}
+                aria-label={t('accounts.view.grid')}
               >
-                <LayoutGrid size={16} />
+                <LayoutGrid size={15} />
+              </button>
+              <button
+                type="button"
+                className={`view-btn ${viewMode === 'compact' ? 'active' : ''}`}
+                onClick={() => handleViewModeChange('compact')}
+                title={t('accounts.view.compact')}
+                aria-label={t('accounts.view.compact')}
+              >
+                <Rows3 size={15} />
               </button>
             </div>
 
-            <MultiSelectFilterDropdown
-              options={tierFilterOptions}
-              selectedValues={filterTypes}
-              allLabel={t('accounts.filter.all', { count: tierCounts.all })}
-              filterLabel={t('accounts.filterLabel', '筛选')}
-              clearLabel={t('accounts.clearFilter', '清空筛选')}
-              emptyLabel={t('common.none', '暂无')}
-              ariaLabel={t('accounts.filterLabel', '筛选')}
-              onToggleValue={(value) => toggleFilterTypeValue(value as AccountsFilterType)}
-              onClear={clearFilterTypes}
-            />
+            <div className="ag-tier-filter-pills" role="group" aria-label={t('accounts.filterLabel', '筛选')}>
+              <button
+                type="button"
+                className={`ag-tier-filter-pill is-all${filterTypes.length === 0 ? ' active' : ''}`}
+                onClick={clearFilterTypes}
+              >
+                <span>{t('accounts.filters.all', '全部')}</span>
+                <span className="ag-tier-filter-count">{tierCounts.all}</span>
+              </button>
+              <button
+                type="button"
+                className={`ag-tier-filter-pill is-pro${filterTypes.includes('PRO') ? ' active' : ''}`}
+                onClick={() => toggleFilterTypeValue('PRO')}
+              >
+                <span>PRO</span>
+                <span className="ag-tier-filter-count">{tierCounts.PRO}</span>
+              </button>
+              {(tierCounts.ULTRA > 0 || filterTypes.includes('ULTRA')) && (
+                <button
+                  type="button"
+                  className={`ag-tier-filter-pill is-ultra${filterTypes.includes('ULTRA') ? ' active' : ''}`}
+                  onClick={() => toggleFilterTypeValue('ULTRA')}
+                >
+                  <span>ULTRA</span>
+                  <span className="ag-tier-filter-count">{tierCounts.ULTRA}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                className={`ag-tier-filter-pill is-free${filterTypes.includes('FREE') ? ' active' : ''}`}
+                onClick={() => toggleFilterTypeValue('FREE')}
+              >
+                <span>FREE</span>
+                <span className="ag-tier-filter-count">{tierCounts.FREE}</span>
+              </button>
+              {(abnormalCount > 0 || isAbnormalActive) && (
+                <button
+                  type="button"
+                  className={`ag-tier-filter-pill is-abnormal${isAbnormalActive ? ' active' : ''}`}
+                  onClick={toggleAbnormalFilter}
+                >
+                  <span>{t('accounts.filter.abnormal', '异常')}</span>
+                  <span className="ag-tier-filter-count">{abnormalCount}</span>
+                </button>
+              )}
+              {(tierCounts.UNKNOWN > 0 || filterTypes.includes('UNKNOWN')) && (
+                <button
+                  type="button"
+                  className={`ag-tier-filter-pill is-unknown${filterTypes.includes('UNKNOWN') ? ' active' : ''}`}
+                  onClick={() => toggleFilterTypeValue('UNKNOWN')}
+                >
+                  <span>{t('common.unknown', '未知')}</span>
+                  <span className="ag-tier-filter-count">{tierCounts.UNKNOWN}</span>
+                </button>
+              )}
+              {filterTypes.includes(VALID_ACCOUNTS_FILTER_VALUE) && (
+                <button
+                  type="button"
+                  className="ag-tier-filter-pill is-valid active"
+                  onClick={() => toggleFilterTypeValue(VALID_ACCOUNTS_FILTER_VALUE)}
+                >
+                  <span>{t('common.shared.filter.validAccounts', { count: tierCounts.all, defaultValue: '有效账号 ({{count}})' })}</span>
+                </button>
+              )}
+            </div>
 
             <AccountTagFilterDropdown
               availableTags={availableTags}
@@ -316,6 +385,7 @@ export function AccountsOverviewView(props: AccountsOverviewViewProps) {
               groupByTag={groupByTag}
               onToggleGroupByTag={setGroupByTag}
             />
+
             {/* 排序下拉菜单 */}
             <SingleSelectFilterDropdown
               value={sortBy}
@@ -359,6 +429,7 @@ export function AccountsOverviewView(props: AccountsOverviewViewProps) {
             {/* 排序方向切换按钮 / 自定义排序配置按钮 */}
             {!isCustomSortActive ? (
               <button
+                type="button"
                 className="sort-direction-btn"
                 onClick={() =>
                   setSortDirection((prev) => (prev === 'desc' ? 'asc' : 'desc'))
@@ -374,6 +445,7 @@ export function AccountsOverviewView(props: AccountsOverviewViewProps) {
               </button>
             ) : (
               <button
+                type="button"
                 className="sort-direction-btn"
                 onClick={() => setShowCustomSortModal(true)}
                 title={t('common.shared.sort.customSettingsTooltip')}
@@ -384,30 +456,79 @@ export function AccountsOverviewView(props: AccountsOverviewViewProps) {
             )}
           </div>
 
-          <div className="toolbar-right">
+          <div className="toolbar-right ag-toolbar-right">
             <button
-              className="btn btn-primary icon-only"
+              type="button"
+              className="ag-tb-btn ag-tb-icon-btn"
               onClick={() => openAddModal('oauth')}
               title={t('accounts.addAccount')}
               aria-label={t('accounts.addAccount')}
             >
-              <Plus size={14} />
+              <Plus size={15} />
             </button>
             <button
-              className="btn btn-secondary icon-only"
+              type="button"
+              className="ag-tb-btn ag-tb-primary-blue"
               onClick={handleRefreshAll}
               disabled={refreshingAll}
               title={t('accounts.refreshAll')}
-              aria-label={t('accounts.refreshAll')}
             >
               <RefreshCw
                 size={14}
                 className={refreshingAll ? 'loading-spinner' : ''}
               />
+              <span>{t('accounts.refreshAll')}</span>
             </button>
+            <button
+              type="button"
+              className="ag-tb-btn ag-tb-warm-amber"
+              onClick={() => (selected.size > 0 ? void handleWakeupSelected() : onNavigate?.('wakeup'))}
+              disabled={wakeupRunning}
+              title={selected.size > 0 ? `${t('wakeup.runTest')} (${selected.size})` : t('wakeup.title')}
+            >
+              {wakeupRunning ? (
+                <RefreshCw size={14} className="loading-spinner" />
+              ) : (
+                <Sparkles size={14} />
+              )}
+              <span>
+                {selected.size > 0
+                  ? `${t('wakeup.runTest')} (${selected.size})`
+                  : t('wakeup.title')}
+              </span>
+            </button>
+            <button
+              type="button"
+              className="ag-tb-btn ag-tb-ghost"
+              onClick={() => openAddModal('import')}
+              title={t('accounts.import')}
+            >
+              <Upload size={14} />
+              <span>{t('accounts.import')}</span>
+            </button>
+            <button
+              type="button"
+              className="ag-tb-btn ag-tb-ghost export-btn"
+              onClick={handleExport}
+              disabled={exporting || filteredAccounts.length === 0}
+              title={
+                exportSelectionCount > 0
+                  ? `${t('accounts.export')} (${exportSelectionCount})`
+                  : t('accounts.export')
+              }
+            >
+              <Download size={14} />
+              <span>
+                {exportSelectionCount > 0
+                  ? `${t('accounts.export')} (${exportSelectionCount})`
+                  : t('accounts.export')}
+              </span>
+            </button>
+            <span className="ag-tb-divider" aria-hidden="true" />
             {antigravitySeamlessSwitchUnlocked && (
               <button
-                className="btn btn-secondary icon-only"
+                type="button"
+                className="btn btn-secondary icon-only ag-tb-util-btn"
                 onClick={openSwitchHistoryModal}
                 title={t('accounts.switchHistory.title', '切换记录')}
                 aria-label={t('accounts.switchHistory.title', '切换记录')}
@@ -416,7 +537,8 @@ export function AccountsOverviewView(props: AccountsOverviewViewProps) {
               </button>
             )}
             <button
-              className="btn btn-secondary icon-only"
+              type="button"
+              className="btn btn-secondary icon-only ag-tb-util-btn"
               onClick={togglePrivacyMode}
               title={
                 privacyModeEnabled
@@ -431,26 +553,10 @@ export function AccountsOverviewView(props: AccountsOverviewViewProps) {
             >
               {privacyModeEnabled ? <EyeOff size={14} /> : <Eye size={14} />}
             </button>
-            <button
-              className="btn btn-secondary export-btn icon-only"
-              onClick={handleExport}
-              disabled={exporting || filteredAccounts.length === 0}
-              title={
-                exportSelectionCount > 0
-                  ? `${t('accounts.export')} (${exportSelectionCount})`
-                  : t('accounts.export')
-              }
-              aria-label={
-                exportSelectionCount > 0
-                  ? `${t('accounts.export')} (${exportSelectionCount})`
-                  : t('accounts.export')
-              }
-            >
-              <Upload size={14} />
-            </button>
             {!grouping.activeGroupId && (
               <button
-                className="btn btn-secondary icon-only"
+                type="button"
+                className="btn btn-secondary icon-only ag-tb-util-btn"
                 onClick={() => grouping.setShowManageModal(true)}
                 title={t('accounts.groups.manageTitle')}
                 aria-label={t('accounts.groups.manageTitle')}
@@ -1097,8 +1203,18 @@ export function AccountsOverviewView(props: AccountsOverviewViewProps) {
 
       <ExportJsonModal
         isOpen={exportModal.showModal}
-        title={`${t('accounts.export')} JSON`}
+        title={exportFormat === 'rt' ? `${t('accounts.export')} RT` : `${t('accounts.export')} JSON`}
         jsonContent={exportModal.jsonContent}
+        maskPreviewContent={exportFormat === 'rt' ? maskAntigravityRtPreviewContent : undefined}
+        errorMessage={
+          exportFormat === 'rt' && exportSummary.exportedCount === 0
+            ? t(
+                'accounts.exportFormat.rtEmpty',
+                '所选账号均缺少有效的 Refresh Token（例如待授权账号），无法生成 RT 导出内容。',
+              )
+            : undefined
+        }
+        errorScrollKey={exportFormat}
         hidden={exportModal.hidden}
         copied={exportModal.copied}
         saving={exportModal.saving}
@@ -1107,51 +1223,63 @@ export function AccountsOverviewView(props: AccountsOverviewViewProps) {
         pathCopied={exportModal.pathCopied}
         toolbarContent={
           <>
-            <label className="export-json-sensitive-toggle" title={t('accounts.accountNote.exportSensitiveToggleHint', '控制导出 JSON 是否包含 2FA 秘钥、密码、手机号和邮件地址。')}>
-              <input type="checkbox" checked={includeExportSensitiveNotes} onChange={(event) => {
-                includeExportSensitiveNotesRef.current = event.target.checked
-                setIncludeExportSensitiveNotes(event.target.checked)
-                const includeSensitive = event.target.checked
-                const requestSeq = ++exportSensitiveRefreshSeqRef.current
-                void accountService.exportAccounts(exportAccountIdsRef.current).then((raw) => {
-                  if (exportSensitiveRefreshSeqRef.current !== requestSeq) return
-                  if (includeSensitive) {
-                    exportModal.replaceJsonContent(raw)
-                    return
-                  }
-                  try {
-                    const parsed = JSON.parse(raw) as Array<Record<string, unknown>>
-                    parsed.forEach((item) => {
-                      delete item.two_factor_secret
-                      delete item.account_password
-                      delete item.phone_number
-                      delete item.mail_url
-                    })
-                    exportModal.replaceJsonContent(JSON.stringify(parsed, null, 2))
-                  } catch {
-                    exportModal.replaceJsonContent(raw)
-                  }
-                }).catch((error) => {
-                  if (exportSensitiveRefreshSeqRef.current !== requestSeq) return
-                  setMessage({
-                    text: t('messages.exportFailed', { error: String(error) }),
-                    tone: 'error',
-                  })
-                })
-              }} />
-              <span className="export-json-sensitive-switch" />
-              <span>{includeExportSensitiveNotes ? t('accounts.accountNote.exportSensitiveIncluded', '包含敏感备注') : t('accounts.accountNote.exportSensitiveExcluded', '已排除敏感备注')}</span>
-              <Info size={14} />
-            </label>
-            {includeExportSensitiveNotes ? (
-              <div className="export-json-sensitive-notice">
-                <Info size={14} />
-                <span>{t('accounts.accountNote.exportSensitiveNotice', '导出内容包含 2FA 秘钥、密码、手机号或邮件地址，请只保存到可信位置。')}</span>
-              </div>
+            <span className="export-json-toolbar-label">
+              {t('accounts.exportFormat.label', '导出格式')}
+            </span>
+            <div className="export-json-toolbar-dropdown">
+              <SingleSelectFilterDropdown
+                value={exportFormat}
+                options={exportFormatOptions}
+                ariaLabel={t('accounts.exportFormat.label', '导出格式')}
+                onChange={(value) => handleExportFormatChange(value as AntigravityExportFormat)}
+              />
+            </div>
+            {exportFormat === 'json' ? (
+              <>
+                <label className="export-json-sensitive-toggle" title={t('accounts.accountNote.exportSensitiveToggleHint', '控制导出 JSON 是否包含 2FA 秘钥、密码、手机号和邮件地址。')}>
+                  <input
+                    type="checkbox"
+                    checked={includeExportSensitiveNotes}
+                    onChange={(event) => handleToggleExportSensitiveNotes(event.target.checked)}
+                  />
+                  <span className="export-json-sensitive-switch" />
+                  <span>{includeExportSensitiveNotes ? t('accounts.accountNote.exportSensitiveIncluded', '包含敏感备注') : t('accounts.accountNote.exportSensitiveExcluded', '已排除敏感备注')}</span>
+                  <Info size={14} />
+                </label>
+                {includeExportSensitiveNotes ? (
+                  <div className="export-json-sensitive-notice">
+                    <Info size={14} />
+                    <span>{t('accounts.accountNote.exportSensitiveNotice', '导出内容包含 2FA 秘钥、密码、手机号或邮件地址，请只保存到可信位置。')}</span>
+                  </div>
+                ) : null}
+              </>
+            ) : exportSummary.exportedCount > 0 ? (
+              exportSummary.skippedNoRtCount > 0 ? (
+                <div className="export-json-sensitive-notice">
+                  <Info size={14} />
+                  <span>
+                    {t('accounts.exportFormat.rtSummaryWithSkipped', {
+                      count: exportSummary.exportedCount,
+                      skipped: exportSummary.skippedNoRtCount,
+                      defaultValue: '已提取 {{count}} 条 RT（每行一个，.txt），跳过 {{skipped}} 个无 Refresh Token 的账号。',
+                    })}
+                  </span>
+                </div>
+              ) : (
+                <div className="export-json-rt-hint">
+                  <Info size={14} />
+                  <span>
+                    {t('accounts.exportFormat.rtSummary', {
+                      count: exportSummary.exportedCount,
+                      defaultValue: '共 {{count}} 条 RT（每行一个），可直接复制或保存为 .txt 文件。',
+                    })}
+                  </span>
+                </div>
+              )
             ) : null}
           </>
         }
-        onClose={exportModal.closeModal}
+        onClose={handleCloseExportModal}
         onToggleHidden={exportModal.toggleHidden}
         onCopyJson={exportModal.copyJson}
         onSaveJson={exportModal.saveJson}

@@ -40,19 +40,35 @@ function mergeIntoActiveMap(
   current: ActiveBatchMap,
   incoming: CodexPelicanBatch,
   dismissedIds: ReadonlySet<string>,
+  activatedBatchId: string | null,
+  starting: boolean,
 ): ActiveBatchMap {
   if (dismissedIds.has(incoming.id)) return current;
   const key = normalizePelicanPlatform(incoming.platform);
   const existing = current[key];
-  if (!existing) return { ...current, [key]: incoming };
+  if (!existing) {
+    if (starting && incoming.id !== activatedBatchId) return current;
+    return { ...current, [key]: incoming };
+  }
   if (existing.id === incoming.id) {
     return incoming.revision >= existing.revision ? { ...current, [key]: incoming } : current;
   }
+  if (starting && incoming.id !== activatedBatchId) return current;
+  if (activatedBatchId !== null && existing.id === activatedBatchId) return current;
   const existingRunning = isPelicanRunning(existing);
   const incomingRunning = isPelicanRunning(incoming);
   if (existingRunning && !incomingRunning) return current;
   if (incomingRunning && !existingRunning) return { ...current, [key]: incoming };
   return incoming.createdAt > existing.createdAt ? { ...current, [key]: incoming } : current;
+}
+
+function resolvePlatformActive(state: PelicanState, platform: PelicanPlatform): CodexPelicanBatch | null {
+  return state.activeByPlatform[platform]
+    ?? (state.active && normalizePelicanPlatform(state.active.platform) === platform ? state.active : null);
+}
+
+function isPlatformStarting(state: PelicanState, platform: PelicanPlatform): boolean {
+  return state.startingPlatform === platform || (state.starting && state.startingPlatform === null);
 }
 
 function derivePrimaryActive(
@@ -157,16 +173,14 @@ export const useCodexPelicanStore = create<PelicanState>((set, get) => ({
       set({ visible: true, view: 'setup', batch: null });
       return;
     }
-    const codexActive = state.activeByPlatform.codex ?? null;
-    const showResults = !!codexActive && (isPelicanRunning(codexActive) || state.startingPlatform === 'codex');
-    if (showResults) {
+    const codexActive = resolvePlatformActive(state, 'codex');
+    if (isPlatformStarting(state, 'codex') || isPelicanRunning(codexActive)) {
       set({
         visible: true,
-        view: 'results',
+        view: codexActive ? 'results' : state.view,
         platform: 'codex',
         batch: codexActive,
-        active: codexActive,
-        activatedBatchId: codexActive.id,
+        ...(codexActive ? { active: codexActive, activatedBatchId: codexActive.id } : {}),
       });
       return;
     }
@@ -186,16 +200,14 @@ export const useCodexPelicanStore = create<PelicanState>((set, get) => ({
   openForPlatform: (platform, accountIds) => {
     const normalized = normalizePelicanPlatform(platform);
     const state = get();
-    const platformActive = state.activeByPlatform[normalized] ?? null;
-    const showResults = !!platformActive && (isPelicanRunning(platformActive) || state.startingPlatform === normalized);
-    if (showResults) {
+    const platformActive = resolvePlatformActive(state, normalized);
+    if (isPlatformStarting(state, normalized) || isPelicanRunning(platformActive)) {
       set({
         visible: true,
-        view: 'results',
+        view: platformActive ? 'results' : state.view,
         platform: normalized,
         batch: platformActive,
-        active: platformActive,
-        activatedBatchId: platformActive.id,
+        ...(platformActive ? { active: platformActive, activatedBatchId: platformActive.id } : {}),
       });
       return;
     }
@@ -215,8 +227,8 @@ export const useCodexPelicanStore = create<PelicanState>((set, get) => ({
   },
   openProviders: (targets) => {
     const state = get();
-    const codexActive = state.activeByPlatform.codex ?? null;
-    if (state.startingPlatform === 'codex' || isPelicanRunning(codexActive)) {
+    const codexActive = resolvePlatformActive(state, 'codex');
+    if (isPlatformStarting(state, 'codex') || isPelicanRunning(codexActive)) {
       set({
         visible: true,
         view: codexActive ? 'results' : state.view,
@@ -242,8 +254,8 @@ export const useCodexPelicanStore = create<PelicanState>((set, get) => ({
   editBatch: (batch) => {
     const state = get();
     const platform = normalizePelicanPlatform(batch.platform);
-    const platformActive = state.activeByPlatform[platform] ?? null;
-    if (state.startingPlatform === platform || isPelicanRunning(platformActive) || isPelicanRunning(batch)) return;
+    const platformActive = resolvePlatformActive(state, platform);
+    if (isPlatformStarting(state, platform) || isPelicanRunning(platformActive) || isPelicanRunning(batch)) return;
     const hasProviders = batch.items.some((item) => item.provider);
     const hasCustom = !!batch.customEndpoint;
     const sourceMode: SourceMode = hasProviders ? 'providers' : hasCustom ? 'custom' : 'accounts';
@@ -294,9 +306,15 @@ export const useCodexPelicanStore = create<PelicanState>((set, get) => ({
     const startSnapshots = state.starting && (!pending || batch.revision >= pending.revision)
       ? new Map(state.startSnapshots).set(batch.id, batch) : state.startSnapshots;
     const activeByPlatform = activate
-      ? mergeIntoActiveMap(state.activeByPlatform, batch, state.dismissedIds)
+      ? mergeIntoActiveMap(
+          state.activeByPlatform,
+          batch,
+          state.dismissedIds,
+          state.activatedBatchId,
+          state.starting,
+        )
       : state.activeByPlatform;
-    const active = activate
+    const active = activate && activeByPlatform !== state.activeByPlatform
       ? derivePrimaryActive(activeByPlatform, state.activatedBatchId, state.platform)
       : state.active;
     return {
@@ -310,12 +328,20 @@ export const useCodexPelicanStore = create<PelicanState>((set, get) => ({
     let activeByPlatform = state.activeByPlatform;
     let nextBatch = state.batch;
     for (const incoming of batches) {
-      activeByPlatform = mergeIntoActiveMap(activeByPlatform, incoming, state.dismissedIds);
+      activeByPlatform = mergeIntoActiveMap(
+        activeByPlatform,
+        incoming,
+        state.dismissedIds,
+        state.activatedBatchId,
+        state.starting,
+      );
       if (nextBatch?.id === incoming.id && incoming.revision >= nextBatch.revision) {
         nextBatch = incoming;
       }
     }
-    const active = derivePrimaryActive(activeByPlatform, state.activatedBatchId, state.platform);
+    const active = activeByPlatform !== state.activeByPlatform
+      ? derivePrimaryActive(activeByPlatform, state.activatedBatchId, state.platform)
+      : state.active;
     return { activeByPlatform, active, batch: nextBatch };
   }),
   resumeBatch: (batch) => set((state) => {

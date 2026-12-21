@@ -30,6 +30,7 @@ export type Page =
   | 'workbuddy_ai'
   | 'minimaxcode'
   | 'deepseek'
+  | 'doubao'
   | 'codex-instances'
   | 'instances'
   | 'accounts'
@@ -69,6 +70,7 @@ export const MAIN_WINDOW_NAVIGABLE_PAGES: readonly Page[] = [
   'workbuddy_ai',
   'minimaxcode',
   'deepseek',
+  'doubao',
   ...CLI_PLATFORM_IDS,
   'settings',
 ] as const;

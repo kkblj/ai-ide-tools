@@ -2036,6 +2036,126 @@ async fn fetch_available_models_for_token(
     Err(last_error.unwrap_or_else(|| "获取模型列表失败".to_string()))
 }
 
+static FAST_MODELS_CLIENT: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
+    reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(4))
+        .timeout(std::time::Duration::from_secs(6))
+        .pool_idle_timeout(std::time::Duration::from_secs(90))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
+});
+
+async fn fetch_available_models_for_token_once(
+    token: &crate::models::token::TokenData,
+) -> Result<AvailableModelsResponse, String> {
+    let response = available_models_request(&FAST_MODELS_CLIENT, token)
+        .send()
+        .await
+        .map_err(|err| format!("获取模型列表失败: {}", err))?;
+    if response.status().is_success() {
+        return response
+            .json::<AvailableModelsResponse>()
+            .await
+            .map_err(|e| format!("解析模型列表失败: {}", e));
+    }
+    Err(format!("HTTP {}", response.status().as_u16()))
+}
+
+/// 面向弹窗快速展示的模型列表拉取：严格限制尝试账号数与总耗时，超时或失败立即回退本地配额模型。
+/// 返回 `(models, is_live)`，以便调用方仅将远端实时列表写入长期缓存。
+pub(crate) async fn fetch_available_models_fast(
+    preferred_account_id: Option<&str>,
+    max_accounts: usize,
+    total_timeout: std::time::Duration,
+) -> Result<(Vec<AvailableModel>, bool), String> {
+    let all_accounts = modules::list_accounts()?;
+    if all_accounts.is_empty() {
+        return Err("未找到可用账号".to_string());
+    }
+
+    let local_fallback_models = build_local_fallback_models(&all_accounts);
+    let mut normal_accounts: Vec<crate::models::Account> = all_accounts
+        .iter()
+        .filter(|account| !has_abnormal_account_marker(account))
+        .cloned()
+        .collect();
+
+    if let Some(current_id) = modules::get_current_account_id().ok().flatten() {
+        if let Some(pos) = normal_accounts.iter().position(|a| a.id == current_id) {
+            if pos > 0 {
+                let current = normal_accounts.remove(pos);
+                normal_accounts.insert(0, current);
+            }
+        }
+    }
+    if let Some(preferred) = preferred_account_id.map(str::trim).filter(|v| !v.is_empty()) {
+        if let Some(pos) = normal_accounts.iter().position(|a| a.id == preferred) {
+            if pos > 0 {
+                let target = normal_accounts.remove(pos);
+                normal_accounts.insert(0, target);
+            }
+        }
+    }
+    normal_accounts.truncate(max_accounts.max(1));
+
+    if !normal_accounts.is_empty() {
+        let remote = tokio::time::timeout(total_timeout, async {
+            for account in normal_accounts {
+                let Ok(token) = modules::oauth::ensure_fresh_token(&account.token).await else {
+                    continue;
+                };
+                if token.access_token != account.token.access_token
+                    || token.refresh_token != account.token.refresh_token
+                    || token.expiry_timestamp != account.token.expiry_timestamp
+                    || token.project_id != account.token.project_id
+                    || token.is_gcp_tos != account.token.is_gcp_tos
+                {
+                    let account_id = account.id.clone();
+                    let fresh_token = token.clone();
+                    match tokio::task::spawn_blocking(move || -> Result<(), String> {
+                        let mut updated = modules::load_account(&account_id)?;
+                        updated.token = fresh_token;
+                        modules::save_account(&updated)
+                    })
+                    .await
+                    {
+                        Ok(Ok(())) => {}
+                        Ok(Err(err)) => {
+                            crate::modules::logger::log_warn(&format!(
+                                "[Wakeup] 保存刷新后的账号 token 失败: account_id={}, error={}",
+                                account.id, err
+                            ));
+                        }
+                        Err(err) => {
+                            crate::modules::logger::log_warn(&format!(
+                                "[Wakeup] 保存刷新后的账号 token 任务异常: account_id={}, error={}",
+                                account.id, err
+                            ));
+                        }
+                    }
+                }
+                if let Ok(response) = fetch_available_models_for_token_once(&token).await {
+                    let models = build_models_from_available_models_response(&response);
+                    if !models.is_empty() {
+                        return Some(models);
+                    }
+                }
+            }
+            None
+        })
+        .await;
+
+        if let Ok(Some(models)) = remote {
+            return Ok((models, true));
+        }
+    }
+
+    if !local_fallback_models.is_empty() {
+        return Ok((local_fallback_models, false));
+    }
+    Err("获取模型列表失败或超时".to_string())
+}
+
 /// 获取可用模型列表（用于唤醒配置）
 pub async fn fetch_available_models() -> Result<Vec<AvailableModel>, String> {
     let all_accounts = modules::list_accounts()?;

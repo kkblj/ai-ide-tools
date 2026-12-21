@@ -6,7 +6,9 @@ export function pelicanError(cause: unknown, t: TFunction): string {
   if (/^CHATGPT_PLAN_[A-Z_]+$/.test(message)) return codexBackgroundError(message, t);
   const known: Record<string, string> = {
     PELICAN_TIMEOUT: 'pelican.errorTimeout',
+    WORKBUDDY_PROBE_TIMEOUT: 'pelican.errorTimeout',
     PELICAN_STREAM_INCOMPLETE: 'pelican.errorStream',
+    WORKBUDDY_PROBE_NO_REPLY: 'pelican.errorStream',
     PELICAN_RESPONSE_TOO_LARGE: 'pelican.errorLimit',
     PELICAN_PREVIEW_LIMIT: 'pelican.errorPreviewLimit',
     PELICAN_UNSUPPORTED_ACCOUNT: 'pelican.error.accountUnavailable',

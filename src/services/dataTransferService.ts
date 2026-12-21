@@ -24,6 +24,7 @@ import {
 import { ALL_PLATFORM_IDS, PlatformId } from '../types/platform';
 import * as claudeService from './claudeService';
 import * as deepseekService from './deepseekService';
+import * as doubaoService from './doubaoService';
 import { getGroupSettings, GroupSettings, saveGroupSettings } from './groupService';
 import {
   AccountGroup,
@@ -234,6 +235,7 @@ export interface DataTransferAccountRef {
   apiProviderId?: string;
   apiProviderName?: string;
   domain?: string;
+  label?: string;
 }
 
 export interface DataTransferSelection {
@@ -344,6 +346,8 @@ const ACCOUNT_LOADERS: Record<PlatformId, AccountLoader> = {
     (await minimaxCodeService.listMinimaxCodeAccounts()) as unknown as TransferAccountRecord[],
   deepseek: async () =>
     (await deepseekService.listDeepSeekAccounts()) as unknown as TransferAccountRecord[],
+  doubao: async () =>
+    (await doubaoService.listDoubaoAccounts()) as unknown as TransferAccountRecord[],
 };
 
 const LEGACY_IMPORTERS: Record<PlatformId, ((jsonContent: string) => Promise<unknown[]>) | undefined> = {
@@ -378,6 +382,7 @@ const LEGACY_IMPORTERS: Record<PlatformId, ((jsonContent: string) => Promise<unk
   workbuddy_ai: workbuddyAiService.importFromJson,
   minimaxcode: minimaxCodeService.importMinimaxCodeFromJson,
   deepseek: deepseekService.importDeepSeekFromJson,
+  doubao: doubaoService.importDoubaoFromJson,
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -551,6 +556,18 @@ function buildAccountRef(platform: PlatformId, account: TransferAccountRecord): 
       ref.uid = normalizeString(account.uid) ?? undefined;
       ref.domain = normalizeString(account.domain) ?? undefined;
       break;
+    case 'doubao': {
+      const uid = normalizeString(account.uid);
+      if (uid) {
+        ref.uid = uid;
+      } else {
+        const accountId = normalizeString(account.id);
+        const label = normalizeString(account.label);
+        if (accountId) ref.accountId = accountId;
+        if (label) ref.label = label;
+      }
+      break;
+    }
   }
 
   const hintKeys = Object.keys(ref).filter((key) => key !== 'platform');
@@ -638,6 +655,14 @@ function scoreAccountRef(ref: DataTransferAccountRef, account: TransferAccountRe
       addStringScore(ref.uid, account.uid, 24);
       addStringScore(ref.email, account.email, 10);
       addStringScore(ref.domain, account.domain, 4);
+      break;
+    case 'doubao':
+      if (ref.uid) {
+        addStringScore(ref.uid, account.uid, 24);
+      } else {
+        addStringScore(ref.accountId, account.id, 18);
+        addStringScore(ref.label, account.label, 8);
+      }
       break;
   }
 

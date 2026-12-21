@@ -1,11 +1,11 @@
 //! WebSocket 服务模块
 //! 提供本地 WebSocket 服务供 VS Code 扩展实时通信
 
+use base64::{engine::general_purpose, Engine as _};
 use futures_util::{SinkExt, StreamExt};
+use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-#[cfg(target_os = "windows")]
-use std::net::IpAddr;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use tokio::net::{TcpListener, TcpStream};
@@ -13,6 +13,8 @@ use tokio::sync::{broadcast, oneshot, Mutex, RwLock};
 use tokio_tungstenite::tungstenite::Message;
 
 use super::config::{get_preferred_port, init_server_status, PORT_RANGE};
+
+const WS_AUTH_TOKEN_BYTES: usize = 32;
 
 /// 消息类型
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -61,7 +63,11 @@ pub enum WsMessage {
 
     /// 请求获取账号列表（包含 Token）
     #[serde(rename = "request.get_accounts_with_tokens")]
-    GetAccountsWithTokens { request_id: String },
+    GetAccountsWithTokens {
+        request_id: String,
+        #[serde(default)]
+        auth_token: Option<String>,
+    },
 
     /// 请求获取当前账号
     #[serde(rename = "request.get_current_account")]
@@ -87,6 +93,8 @@ pub enum WsMessage {
     #[serde(rename = "request.add_account")]
     AddAccount {
         request_id: String,
+        #[serde(default)]
+        auth_token: Option<String>,
         email: String,
         refresh_token: String,
         access_token: Option<String>,
@@ -95,7 +103,12 @@ pub enum WsMessage {
 
     /// 请求删除账号（扩展端删除后同步）
     #[serde(rename = "request.delete_account")]
-    DeleteAccountByEmail { request_id: String, email: String },
+    DeleteAccountByEmail {
+        request_id: String,
+        #[serde(default)]
+        auth_token: Option<String>,
+        email: String,
+    },
 
     /// 通知数据已变更
     #[serde(rename = "request.data_changed")]
@@ -239,89 +252,88 @@ static WS_SERVER: std::sync::OnceLock<Arc<WsServer>> = std::sync::OnceLock::new(
 static PLUGIN_SWITCH_PENDING: std::sync::LazyLock<
     Mutex<HashMap<String, oneshot::Sender<PluginSwitchAccountResponsePayload>>>,
 > = std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
-#[cfg(target_os = "windows")]
-static WSL_PREFIXES16: std::sync::LazyLock<Vec<(u8, u8)>> =
-    std::sync::LazyLock::new(resolve_wsl_network_prefixes16);
+static WS_AUTH_TOKEN: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(generate_ws_auth_token);
 
-#[cfg(target_os = "windows")]
-fn push_prefix16(prefixes: &mut Vec<(u8, u8)>, ip_str: &str) {
-    if let Ok(IpAddr::V4(v4)) = ip_str.parse::<IpAddr>() {
-        let octets = v4.octets();
-        let prefix = (octets[0], octets[1]);
-        if !prefixes.contains(&prefix) {
-            prefixes.push(prefix);
-        }
+fn generate_ws_auth_token() -> String {
+    let mut bytes = [0u8; WS_AUTH_TOKEN_BYTES];
+    rand::thread_rng().fill_bytes(&mut bytes);
+    general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+}
+
+fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+    let mut diff = left.len() ^ right.len();
+    let max_len = left.len().max(right.len());
+    for i in 0..max_len {
+        let a = left.get(i).copied().unwrap_or(0);
+        let b = right.get(i).copied().unwrap_or(0);
+        diff |= usize::from(a ^ b);
+    }
+    diff == 0
+}
+
+fn is_valid_ws_account_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.trim() == id
+        && id != "."
+        && id != ".."
+        && !id.contains(['/', '\\', ':', '\0'])
+        && !id.chars().any(char::is_control)
+}
+
+fn require_ws_auth(
+    peer: SocketAddr,
+    auth_token: Option<&str>,
+    operation: &str,
+) -> Result<(), String> {
+    if !peer.ip().is_loopback() {
+        crate::modules::logger::log_warn(&format!("[WS] 拒绝非回环高危请求: {}", operation));
+        return Err("WebSocket 高危账号操作仅允许本机回环连接".to_string());
+    }
+    let Some(token) = auth_token.map(str::trim).filter(|value| !value.is_empty()) else {
+        crate::modules::logger::log_warn(&format!("[WS] 拒绝未鉴权高危请求: {}", operation));
+        return Err("WebSocket 高危账号操作需要会话鉴权 token".to_string());
+    };
+    if !constant_time_eq(token.as_bytes(), WS_AUTH_TOKEN.as_bytes()) {
+        crate::modules::logger::log_warn(&format!("[WS] 拒绝鉴权失败高危请求: {}", operation));
+        return Err("WebSocket 会话鉴权失败".to_string());
+    }
+    Ok(())
+}
+
+fn is_allowed_ws_origin(origin: &str) -> bool {
+    let trimmed = origin.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let Ok(parsed) = url::Url::parse(trimmed) else {
+        return false;
+    };
+    if !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || !matches!(parsed.path(), "" | "/")
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return false;
+    }
+    match (parsed.scheme(), parsed.host_str()) {
+        ("http" | "https", Some("localhost" | "127.0.0.1" | "tauri.localhost")) => true,
+        ("tauri", Some("localhost")) => true,
+        _ => false,
     }
 }
 
-#[cfg(target_os = "windows")]
-fn hidden_wsl_output(args: &[&str]) -> std::io::Result<std::process::Output> {
-    use std::os::windows::process::CommandExt;
-
-    let mut command = std::process::Command::new("wsl.exe");
-    command.creation_flags(0x08000000);
-    command.args(args).output()
-}
-
-#[cfg(target_os = "windows")]
-fn resolve_wsl_network_prefixes16() -> Vec<(u8, u8)> {
-    let mut prefixes = Vec::new();
-
-    let resolv_output = hidden_wsl_output(&["-e", "sh", "-c", "cat /etc/resolv.conf"]);
-    if let Ok(output) = resolv_output {
-        if output.status.success() {
-            let content = String::from_utf8_lossy(&output.stdout);
-            for line in content.lines() {
-                let trimmed = line.trim();
-                if !trimmed.starts_with("nameserver") {
-                    continue;
-                }
-                if let Some(ip_str) = trimmed.split_whitespace().nth(1) {
-                    push_prefix16(&mut prefixes, ip_str);
-                }
-            }
-        }
-    }
-
-    let route_output = hidden_wsl_output(&["-e", "sh", "-c", "ip route show default"]);
-    if let Ok(output) = route_output {
-        if output.status.success() {
-            let content = String::from_utf8_lossy(&output.stdout);
-            for line in content.lines() {
-                let mut parts = line.split_whitespace();
-                while let Some(part) = parts.next() {
-                    if part == "via" {
-                        if let Some(ip_str) = parts.next() {
-                            push_prefix16(&mut prefixes, ip_str);
-                        }
-                        break;
-                    }
-                }
-            }
-        }
-    }
-
-    prefixes
+fn reject_forbidden_origin() -> tokio_tungstenite::tungstenite::handshake::server::ErrorResponse {
+    let mut response = tokio_tungstenite::tungstenite::handshake::server::ErrorResponse::new(Some(
+        "Forbidden Origin".to_string(),
+    ));
+    *response.status_mut() = tokio_tungstenite::tungstenite::http::StatusCode::FORBIDDEN;
+    response
 }
 
 fn is_allowed_remote_client(addr: &SocketAddr) -> bool {
-    let ip = addr.ip();
-    if ip.is_loopback() {
-        return true;
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        if let IpAddr::V4(peer_v4) = ip {
-            let octets = peer_v4.octets();
-            let peer_prefix = (octets[0], octets[1]);
-            if WSL_PREFIXES16.iter().any(|prefix| *prefix == peer_prefix) {
-                return true;
-            }
-        }
-    }
-
-    false
+    addr.ip().is_loopback()
 }
 
 /// 获取全局 WebSocket 服务实例
@@ -461,15 +473,18 @@ pub async fn start_server() {
     let preferred_port = get_preferred_port();
 
     // 尝试绑定端口，如果失败则尝试下一个
+    let last_port = preferred_port.saturating_add(PORT_RANGE.saturating_sub(1));
     let mut port = preferred_port;
     let mut listener = None;
+    let mut last_error = None;
 
-    for attempt in 0..PORT_RANGE {
-        let addr = format!("0.0.0.0:{}", port);
+    for candidate in preferred_port..=last_port {
+        let addr = format!("127.0.0.1:{}", candidate);
         match TcpListener::bind(&addr).await {
             Ok(l) => {
+                port = candidate;
                 listener = Some(l);
-                if attempt > 0 {
+                if candidate != preferred_port {
                     crate::modules::logger::log_info(&format!(
                         "[WS] 配置端口 {} 被占用，使用端口: {}",
                         preferred_port, port
@@ -478,24 +493,22 @@ pub async fn start_server() {
                 break;
             }
             Err(e) => {
-                if attempt < PORT_RANGE - 1 {
-                    port += 1;
-                } else {
-                    crate::modules::logger::log_error(&format!(
-                        "[WS] 无法绑定端口 ({}-{})，最后错误: {}",
-                        preferred_port,
-                        preferred_port + PORT_RANGE - 1,
-                        e
-                    ));
-                    return;
-                }
+                last_error = Some(e);
             }
         }
     }
 
     let listener = match listener {
         Some(l) => l,
-        None => return,
+        None => {
+            if let Some(e) = last_error {
+                crate::modules::logger::log_error(&format!(
+                    "[WS] 无法绑定端口 ({}-{})，最后错误: {}",
+                    preferred_port, last_port, e
+                ));
+            }
+            return;
+        }
     };
 
     // 保存服务状态到共享文件（供 VS Code 扩展读取）
@@ -512,7 +525,7 @@ pub async fn start_server() {
 
     while let Ok((stream, addr)) = listener.accept().await {
         if !is_allowed_remote_client(&addr) {
-            crate::modules::logger::log_warn(&format!("[WS] 鎷掔粷闈炵櫧鍚嶅崟鏉ユ簮: {}", addr));
+            crate::modules::logger::log_warn(&format!("[WS] 拒绝非白名单来源: {}", addr));
             continue;
         }
         let server_clone = Arc::clone(server);
@@ -522,7 +535,23 @@ pub async fn start_server() {
 
 /// 处理单个客户端连接
 async fn handle_connection(server: Arc<WsServer>, stream: TcpStream, addr: SocketAddr) {
-    let ws_stream = match tokio_tungstenite::accept_async(stream).await {
+    let ws_stream = match tokio_tungstenite::accept_hdr_async(
+        stream,
+        |req: &tokio_tungstenite::tungstenite::handshake::server::Request,
+         res: tokio_tungstenite::tungstenite::handshake::server::Response| {
+            for value in req.headers().get_all("origin") {
+                let Ok(origin) = value.to_str() else {
+                    return Err(reject_forbidden_origin());
+                };
+                if !is_allowed_ws_origin(origin) {
+                    return Err(reject_forbidden_origin());
+                }
+            }
+            Ok(res)
+        },
+    )
+    .await
+    {
         Ok(ws) => ws,
         Err(e) => {
             crate::modules::logger::log_error(&format!("[WS] 握手失败 {}: {}", addr, e));
@@ -557,7 +586,7 @@ async fn handle_connection(server: Arc<WsServer>, stream: TcpStream, addr: Socke
             msg = ws_receiver.next() => {
                 match msg {
                     Some(Ok(Message::Text(text))) => {
-                        if let Err(e) = handle_client_message(&server, &mut ws_sender, &text).await {
+                        if let Err(e) = handle_client_message(&server, &mut ws_sender, addr, &text).await {
                             crate::modules::logger::log_error(&format!("[WS] 处理消息失败: {}", e));
                         }
                     }
@@ -600,6 +629,7 @@ async fn handle_client_message(
         tokio_tungstenite::WebSocketStream<TcpStream>,
         Message,
     >,
+    peer: SocketAddr,
     text: &str,
 ) -> Result<(), String> {
     let msg: WsMessage = serde_json::from_str(text).map_err(|e| format!("解析消息失败: {}", e))?;
@@ -636,10 +666,19 @@ async fn handle_client_message(
             }
         }
 
-        WsMessage::GetAccountsWithTokens { request_id } => {
+        WsMessage::GetAccountsWithTokens {
+            request_id,
+            auth_token,
+        } => {
             crate::modules::logger::log_info("[WS] 收到获取账号列表(含Token)请求");
 
-            let response = match get_accounts_with_tokens_info() {
+            let response = match require_ws_auth(
+                peer,
+                auth_token.as_deref(),
+                "get_accounts_with_tokens",
+            )
+            .and_then(|_| get_accounts_with_tokens_info())
+            {
                 Ok((accounts, current_id)) => WsMessage::AccountsWithTokensResponse {
                     request_id,
                     accounts,
@@ -686,6 +725,30 @@ async fn handle_client_message(
             request_id,
         } => {
             crate::modules::logger::log_info("[WS] 收到切换请求");
+
+            if !is_valid_ws_account_id(&account_id) {
+                let error_message = "非法的 account_id".to_string();
+                crate::modules::logger::log_warn("[WS] 拒绝非法 account_id 的切换请求");
+                let switch_err = WsMessage::SwitchError {
+                    message: error_message.clone(),
+                };
+                if let Ok(json) = serde_json::to_string(&switch_err) {
+                    let _ = sender.send(Message::Text(json.into())).await;
+                }
+                if let Some(request_id) = request_id {
+                    let response = WsMessage::ErrorResponse {
+                        request_id,
+                        error: error_message,
+                    };
+                    if let Ok(json) = serde_json::to_string(&response) {
+                        sender
+                            .send(Message::Text(json.into()))
+                            .await
+                            .map_err(|e| format!("发送响应失败: {}", e))?;
+                    }
+                }
+                return Ok(());
+            }
 
             // 异步执行切换
             let server_clone = server.tx.clone();
@@ -779,6 +842,7 @@ async fn handle_client_message(
 
         WsMessage::AddAccount {
             request_id,
+            auth_token,
             email,
             refresh_token,
             access_token,
@@ -786,12 +850,10 @@ async fn handle_client_message(
         } => {
             crate::modules::logger::log_info("[WS] 收到添加账号请求");
 
-            let response = match handle_add_account(
-                &email,
-                &refresh_token,
-                access_token.as_deref(),
-                expires_at,
-            ) {
+            let response = match require_ws_auth(peer, auth_token.as_deref(), "add_account")
+                .and_then(|_| {
+                    handle_add_account(&email, &refresh_token, access_token.as_deref(), expires_at)
+                }) {
                 Ok(msg) => {
                     // 广播数据变更（同时发送 Tauri 事件通知前端）
                     broadcast_data_changed("extension_add_account");
@@ -814,10 +876,16 @@ async fn handle_client_message(
             }
         }
 
-        WsMessage::DeleteAccountByEmail { request_id, email } => {
+        WsMessage::DeleteAccountByEmail {
+            request_id,
+            auth_token,
+            email,
+        } => {
             crate::modules::logger::log_info("[WS] 收到删除账号请求");
 
-            let response = match handle_delete_account_by_email(&email) {
+            let response = match require_ws_auth(peer, auth_token.as_deref(), "delete_account")
+                .and_then(|_| handle_delete_account_by_email(&email))
+            {
                 Ok(msg) => {
                     // 广播数据变更（同时发送 Tauri 事件通知前端）
                     broadcast_data_changed("extension_delete_account");

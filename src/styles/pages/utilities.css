@@ -980,6 +980,22 @@
   flex: 0 0 auto;
 }
 
+.export-json-rt-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.export-json-rt-hint svg {
+  flex: 0 0 auto;
+  color: var(--text-tertiary);
+}
+
 @media (max-width: 760px) {
   .export-json-toolbar {
     align-items: stretch;
@@ -994,7 +1010,8 @@
   }
 
   .export-json-sensitive-toggle,
-  .export-json-sensitive-notice {
+  .export-json-sensitive-notice,
+  .export-json-rt-hint {
     width: 100%;
   }
 }

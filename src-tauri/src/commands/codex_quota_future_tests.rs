@@ -55,19 +55,19 @@ fn compact(source: &str) -> String {
     source.chars().filter(|c| !c.is_whitespace()).collect()
 }
 
-fn command_body(name: &str) -> &'static str {
-    let source = include_str!("codex_account_commands.rs");
+fn command_body(name: &str) -> String {
+    let source = include_str!("codex_account_commands.rs").replace("\r\n", "\n");
     let start = source.find(&format!("fn {name}(")).unwrap();
     let source = &source[start..];
     let end = source.find("\n}").unwrap();
-    &source[..end]
+    source[..end].to_string()
 }
 
 #[test]
 fn quota_refresh_keeps_early_boxing_boundaries_and_async_commands() {
     // A size check alone can miss a removed boundary when another child remains
     // boxed. Check each boundary as well, including the auto-switch worker.
-    let source = include_str!("codex_account_commands.rs");
+    let source = include_str!("codex_account_commands.rs").replace("\r\n", "\n");
     for (name, refresh) in [
         (
             "refresh_codex_quota",
@@ -90,7 +90,7 @@ fn quota_refresh_keeps_early_boxing_boundaries_and_async_commands() {
             source.contains(&format!("#[tauri::command]\npub async fn {name}(")),
             "{name}: preserve Tauri's async dispatch contract"
         );
-        let body = compact(command_body(name));
+        let body = compact(&command_body(name));
         assert!(body.contains(refresh), "{name}: missing quota boundary");
         assert!(
             body.contains("Box::pin(run_codex_post_refresh_checks(&app)).await"),
@@ -98,14 +98,14 @@ fn quota_refresh_keeps_early_boxing_boundaries_and_async_commands() {
         );
     }
     assert!(
-        compact(command_body("run_codex_post_refresh_check_once")).contains(
+        compact(&command_body("run_codex_post_refresh_check_once")).contains(
             "Box::pin(switch_codex_account_with_path_recovery(app.clone(),target_id.clone(),None,None,None,None,Some(selection),)).await"
         )
     );
-    let imported = compact(command_body("refresh_imported_codex_accounts"));
+    let imported = compact(&command_body("refresh_imported_codex_accounts"));
     assert!(imported.contains("Box::pin(codex_quota::refresh_account_quota_background(&account_id)).await"));
     assert!(imported.contains("Box::pin(run_codex_post_refresh_checks(app)).await"));
-    let current = compact(command_body("refresh_current_codex_quota"));
+    let current = compact(&command_body("refresh_current_codex_quota"));
     assert!(current.contains(concat!(
         "ifbackground.unwrap_or(false){",
         "Box::pin(codex_quota::refresh_account_quota_background(&account.id)).await",

@@ -20,6 +20,7 @@ import { ZedIcon } from '../components/icons/ZedIcon';
 import { ZcodeIcon } from '../components/icons/ZcodeIcon';
 import { T3CodeIcon } from '../components/icons/T3CodeIcon';
 import { DeepSeekIcon } from '../components/icons/DeepSeekIcon';
+import { DoubaoIcon } from '../components/icons/DoubaoIcon';
 import { GeminiIcon } from '../components/icons/GeminiIcon';
 import { OpenCodeIcon } from '../components/icons/OpenCodeIcon';
 import { OpenClawIcon } from '../components/icons/OpenClawIcon';
@@ -78,6 +79,8 @@ export function getPlatformLabel(platformId: PlatformId, _t: TFunction): string 
       return 'MiniMax Code';
     case 'deepseek':
       return 'DeepSeek';
+    case 'doubao':
+      return _t('nav.doubao', '豆包');
     default:
       return platformId;
   }
@@ -144,6 +147,8 @@ export function renderPlatformIcon(platformId: PlatformId, size = 20): ReactNode
       return <MinimaxCodeIcon style={{ width: size, height: size }} />;
     case 'deepseek':
       return <DeepSeekIcon size={size} />;
+    case 'doubao':
+      return <DoubaoIcon size={size} />;
     default:
       return null;
   }

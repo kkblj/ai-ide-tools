@@ -194,16 +194,61 @@ fn account_file_decryption_cipher() -> Result<Aes256Gcm, String> {
         .map_err(|error| format!("初始化账号详情解密失败: {error}"))
 }
 
+fn try_restore_encrypted_backup<T: DeserializeOwned>(
+    path: &Path,
+    expected_content: &str,
+    get_cipher: impl FnOnce() -> Result<Aes256Gcm, String>,
+) -> Option<(T, bool)> {
+    let backup_path = crate::modules::atomic_write::build_backup_path(path).ok()?;
+    let backup_content = fs::read_to_string(&backup_path).ok()?;
+    let envelope = serde_json::from_str::<SecureAccountEnvelope>(&backup_content).ok()?;
+    let cipher = get_cipher().ok()?;
+    let value = decrypt_envelope(&envelope, cipher).ok()?;
+    if let Err(err) = crate::modules::atomic_write::replace_string_if_matches(
+        path,
+        Some(expected_content),
+        Some(&backup_content),
+    ) {
+        crate::modules::logger::log_warn(&format!(
+            "从加密备份恢复账号详情文件失败: path={}, backup={}, error={}",
+            path.display(),
+            backup_path.display(),
+            err
+        ));
+    }
+    let needs_rotation =
+        chrono::Utc::now().timestamp() - envelope.encrypted_at > ROTATION_SECONDS;
+    Some((value, needs_rotation))
+}
+
 fn deserialize_account_file_with_cipher<T: DeserializeOwned>(
     path: &Path,
     content: &str,
     decryption_cipher: impl FnOnce() -> Result<Aes256Gcm, String>,
 ) -> Result<(T, bool), String> {
     if let Ok(envelope) = serde_json::from_str::<SecureAccountEnvelope>(content) {
-        let value = decrypt_envelope(&envelope, decryption_cipher()?)?;
-        let needs_rotation =
-            chrono::Utc::now().timestamp() - envelope.encrypted_at > ROTATION_SECONDS;
-        return Ok((value, needs_rotation));
+        let cipher = decryption_cipher()?;
+        match decrypt_envelope(&envelope, cipher.clone()) {
+            Ok(value) => {
+                let needs_rotation =
+                    chrono::Utc::now().timestamp() - envelope.encrypted_at > ROTATION_SECONDS;
+                return Ok((value, needs_rotation));
+            }
+            Err(primary_err) => {
+                if let Some(restored) = try_restore_encrypted_backup(path, content, || Ok(cipher)) {
+                    return Ok(restored);
+                }
+                return Err(primary_err);
+            }
+        }
+    }
+
+    if let Ok(value) = serde_json::from_str::<T>(content) {
+        return Ok((value, true));
+    }
+
+    if let Some(restored) = try_restore_encrypted_backup(path, content, decryption_cipher) {
+        return Ok(restored);
     }
 
     let value = crate::modules::atomic_write::parse_json_with_auto_restore::<T>(path, content)

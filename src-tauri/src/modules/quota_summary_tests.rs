@@ -129,8 +129,69 @@ fn failed_summary_keeps_real_windows_but_not_old_model_quotas() {
 #[test]
 fn cloud_code_user_agent_uses_aidev_client_format_with_cl() {
     let ua = build_cloud_code_user_agent();
+    assert!(ua.starts_with("antigravity/hub/"), "expected antigravity/hub/ in UA: {ua}");
     assert!(ua.contains("aidev_client"), "expected aidev_client in UA: {ua}");
-    assert!(ua.contains("cl=1003475615"), "expected cl=1003475615 in UA: {ua}");
+    assert!(ua.contains("cl=1023160026"), "expected cl=1023160026 in UA: {ua}");
+}
+
+#[test]
+fn consumer_quota_payload_includes_aicode_consumers_and_preserves_real_gcp_project() {
+    assert_eq!(
+        build_quota_request_payload(None, false),
+        json!({ "project": "aicode-consumers" })
+    );
+    assert_eq!(
+        build_quota_request_payload(Some("aicode-consumers"), false),
+        json!({ "project": "aicode-consumers" })
+    );
+    assert_eq!(
+        build_quota_request_payload(Some("my-gcp-proj"), true),
+        json!({ "project": "my-gcp-proj" })
+    );
+    assert_eq!(build_quota_request_payload(None, true), json!({}));
+}
+
+#[test]
+fn quota_endpoint_fallbacks_stay_on_inference_hosts_and_isolate_custom_urls() {
+    assert_eq!(
+        resolve_quota_data_base_urls(CLOUD_CODE_DAILY_BASE_URL),
+        vec![
+            CLOUD_CODE_DAILY_BASE_URL.to_string(),
+            CLOUD_CODE_DAILY_SANDBOX_BASE_URL.to_string(),
+        ]
+    );
+    assert_eq!(
+        resolve_load_code_assist_base_urls(CLOUD_CODE_DAILY_BASE_URL),
+        vec![
+            CLOUD_CODE_DAILY_BASE_URL.to_string(),
+            CLOUD_CODE_DAILY_SANDBOX_BASE_URL.to_string(),
+            CLOUD_CODE_PROD_BASE_URL.to_string(),
+        ]
+    );
+    assert_eq!(
+        resolve_quota_data_base_urls("http://127.0.0.1:9999"),
+        vec!["http://127.0.0.1:9999".to_string()]
+    );
+}
+
+#[test]
+fn omitted_remaining_fraction_with_reset_time_parses_as_exhausted_zero_percent() {
+    let quota = build_quota_data_from_response(
+        QuotaResponse { models: Default::default() },
+        Some("FREE".into()),
+        vec![],
+        Some(json!({"groups":[{"buckets":[
+            {"bucketId":"gemini-weekly","window":"weekly","resetTime":"2099-01-01T00:00:00Z"}
+        ]}]})),
+        None,
+        None,
+    );
+    assert!(!quota.quota_summary_stale);
+    assert_eq!(quota.models.len(), 1);
+    assert_eq!(quota.models[0].name, "gemini-weekly");
+    assert_eq!(quota.models[0].percentage, 0);
+    assert_eq!(quota.models[0].summary_exhausted, Some(true));
+    assert_eq!(quota.quota_summary_groups.as_ref().unwrap()[0].windows[0].percentage, 0);
 }
 
 #[test]

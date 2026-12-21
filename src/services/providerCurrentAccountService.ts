@@ -18,6 +18,7 @@ export type ProviderCurrentPlatform =
   | 'github_copilot'
   | 'minimaxcode'
   | 'deepseek'
+  | 'doubao'
   | 'zed';
 
 export async function getProviderCurrentAccountId(

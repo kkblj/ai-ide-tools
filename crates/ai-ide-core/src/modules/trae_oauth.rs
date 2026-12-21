@@ -1104,25 +1104,32 @@ fn collect_trae_login_context(platform: trae_account::TraePlatformKind) -> TraeL
 
 fn mask_id_for_log(value: &str) -> String {
     let normalized = normalize_non_empty(Some(value)).unwrap_or_default();
-    if normalized.len() <= 12 {
+    let chars: Vec<char> = normalized.chars().collect();
+    if chars.len() <= 12 {
         return normalized;
     }
-    format!(
-        "{}***{}",
-        &normalized[..6],
-        &normalized[normalized.len() - 4..]
-    )
+    let prefix: String = chars[..6].iter().collect();
+    let suffix: String = chars[chars.len() - 4..].iter().collect();
+    format!("{}***{}", prefix, suffix)
 }
 
 fn ensure_https_url(raw: &str) -> Result<Url, String> {
     let normalized =
         normalize_non_empty(Some(raw)).ok_or_else(|| "Trae 登录地址为空".to_string())?;
-    let with_scheme = if normalized.starts_with("http://") || normalized.starts_with("https://") {
+    let with_scheme = if normalized.contains("://") {
         normalized
     } else {
         format!("https://{}", normalized.trim_start_matches('/'))
     };
-    Url::parse(with_scheme.as_str()).map_err(|e| format!("解析 Trae 登录地址失败: {}", e))
+    let parsed =
+        Url::parse(with_scheme.as_str()).map_err(|e| format!("解析 Trae 登录地址失败: {}", e))?;
+    if !parsed.scheme().eq_ignore_ascii_case("https") {
+        return Err(format!(
+            "Trae 登录地址必须使用 https:// 协议: {}",
+            parsed.scheme()
+        ));
+    }
+    Ok(parsed)
 }
 
 fn find_available_callback_port() -> Result<u16, String> {
@@ -1991,6 +1998,21 @@ fn dedup_keep_order(values: Vec<String>) -> Vec<String> {
     out
 }
 
+fn is_allowed_trae_api_host(host: &str) -> bool {
+    let normalized = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    const ALLOWED_DOMAINS: [&str; 6] = [
+        "trae.ai",
+        "trae.cn",
+        "trae.com.cn",
+        "traeapi.us",
+        "marscode.com",
+        "marscode.cn",
+    ];
+    ALLOWED_DOMAINS
+        .iter()
+        .any(|domain| normalized == *domain || normalized.ends_with(&format!(".{}", domain)))
+}
+
 fn candidate_api_origins(
     platform: trae_account::TraePlatformKind,
     login_host: &str,
@@ -1998,7 +2020,7 @@ fn candidate_api_origins(
     let mut origins: Vec<String> = Vec::new();
 
     if let Ok(url) = ensure_https_url(login_host) {
-        if let Some(host) = url.host_str() {
+        if let Some(host) = url.host_str().filter(|host| is_allowed_trae_api_host(host)) {
             origins.push(format!("{}://{}", url.scheme(), host));
             if let Some(stripped) = host.strip_prefix("www.") {
                 origins.push(format!("{}://api.{}", url.scheme(), stripped));
@@ -2599,9 +2621,10 @@ pub async fn complete_login(
         if let Some(trace) = callback_payload.login_trace_id.as_deref() {
             if trace != login_trace_id {
                 logger::log_warn(&format!(
-                    "[Trae OAuth] 回调 trace 不匹配，继续处理: callback_trace={}, expected_trace={}",
+                    "[Trae OAuth] 回调 trace 不匹配，拒绝处理: callback_trace={}, expected_trace={}",
                     trace, login_trace_id
                 ));
+                return Err("Trae OAuth 回调 trace 不匹配，已拒绝本次登录".to_string());
             }
         }
 

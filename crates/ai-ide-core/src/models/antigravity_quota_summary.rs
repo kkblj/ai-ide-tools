@@ -32,6 +32,15 @@ impl QuotaSummaryGroup {
                 if QuotaSummaryWindow::is_retired_argon(id) {
                     continue;
                 }
+                let reset_time = bucket
+                    .get("resetTime")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty());
+                let remaining_fraction = bucket
+                    .get("remainingFraction")
+                    .and_then(Value::as_f64)
+                    .or_else(|| reset_time.map(|_| 0.0))?;
                 windows.push(QuotaSummaryWindow {
                     id: id.to_owned(),
                     period: bucket
@@ -41,7 +50,7 @@ impl QuotaSummaryGroup {
                         .or_else(|| id.ends_with("5h").then_some("5h"))
                         .unwrap_or_default()
                         .to_owned(),
-                    percentage: (bucket.get("remainingFraction")?.as_f64()? * 100.0) as i32,
+                    percentage: (remaining_fraction.clamp(0.0, 1.0) * 100.0) as i32,
                 });
             }
             let Some(id) = windows.iter().map(QuotaSummaryWindow::group_key).min() else {

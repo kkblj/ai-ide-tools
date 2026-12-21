@@ -43,6 +43,7 @@ fn normalize_platform(platform: &str) -> Result<&'static str, String> {
         "workbuddy" => Ok("workbuddy"),
         "minimaxcode" => Ok("minimaxcode"),
         "deepseek" => Ok("deepseek"),
+        "doubao" => Ok("doubao"),
         "github_copilot" | "github-copilot" | "ghcp" => Ok("github_copilot"),
         other => Err(format!("不支持的平台: {}", other)),
     }

@@ -160,6 +160,7 @@ function isAllowedEnglishReuse(key, value) {
     'codex.autoRefreshScope.plans.pro',
     'nav.gemini',
     'nav.qoder',
+    'nav.doubao',
   ]);
 
   if (allowedBrandKeys.has(key)) {

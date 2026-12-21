@@ -26,7 +26,8 @@ export type PlatformId =
   | 'workbuddy'
   | 'workbuddy_ai'
   | 'minimaxcode'
-  | 'deepseek';
+  | 'deepseek'
+  | 'doubao';
 
 export const ALL_PLATFORM_IDS: PlatformId[] = [
   'claude_manager',
@@ -54,6 +55,7 @@ export const ALL_PLATFORM_IDS: PlatformId[] = [
   'trae_solo_cn',
   'workbuddy_ai',
   'minimaxcode',
+  'doubao',
   ...CLI_PLATFORM_IDS.filter((id) => id !== 'kimi'),
 ];
 
@@ -99,6 +101,7 @@ export const PLATFORM_PAGE_MAP: Record<PlatformId, Page> = {
   workbuddy_ai: 'workbuddy_ai',
   minimaxcode: 'minimaxcode',
   deepseek: 'deepseek',
+  doubao: 'doubao',
   gemini: 'gemini',
   opencode: 'opencode',
   openclaw: 'openclaw',

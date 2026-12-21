@@ -854,7 +854,8 @@
     "openrouter": "OpenRouter",
     "opencode": "OpenCode",
     "usageStats": "Thống kê sử dụng",
-    "deepseek": "DeepSeek"
+    "deepseek": "DeepSeek",
+    "doubao": "Doubao"
   },
   "sponsors": {
     "pageTitle": "Nhà tài trợ",
@@ -1972,6 +1973,7 @@
       "description": "Chỉ đổi nền ứng dụng. Thẻ tài khoản và nút điều khiển giữ nguyên giao diện.",
       "presets": "Mẫu nền",
       "default": "Mặc định",
+      "plain": "Màu trơn",
       "mist": "Sương",
       "forest": "Rừng",
       "dusk": "Hoàng hôn",
@@ -2102,7 +2104,8 @@
     "filter": {
       "all": "Tất cả ({{count}})",
       "pro": "CHUYÊN NGHIỆP ({{count}})",
-      "ultra": "SIÊU ({{count}})"
+      "ultra": "SIÊU ({{count}})",
+      "abnormal": "Lỗi"
     },
     "filters": {
       "all": "Tất cả"
@@ -2209,8 +2212,11 @@
     "defaultGroup": "Nhóm mặc định",
     "actions": {
       "viewDetails": "Xem chi tiết",
+      "detailsShort": "Chi tiết",
+      "moreShort": "Thêm",
       "viewError": "Xem lỗi",
       "switch": "Chuyển tài khoản",
+      "switchShort": "Chuyển",
       "switchTo": "Chuyển sang tài khoản này",
       "delete": "Xóa",
       "deleteSelected": "Xóa mục đã chọn",
@@ -2354,6 +2360,14 @@
     "exportError": "Xuất thất bại: {{error}}",
     "exportModal": {
       "title": "Xuất JSON"
+    },
+    "exportFormat": {
+      "label": "Định dạng xuất",
+      "json": "Định dạng JSON",
+      "rt": "Mã RT (.txt)",
+      "rtSummary": "Tổng cộng {{count}} RT (mỗi dòng một mã), sẵn sàng sao chép hoặc lưu thành tệp .txt.",
+      "rtSummaryWithSkipped": "Đã trích xuất {{count}} RT (mỗi dòng một mã, .txt); bỏ qua {{skipped}} tài khoản không có Refresh Token.",
+      "rtEmpty": "Không có tài khoản nào được chọn có Refresh Token hợp lệ (ví dụ: tài khoản đang chờ ủy quyền), nên không thể tạo nội dung xuất RT."
     },
     "importJsonFailed": "Nhập JSON thất bại: {{error}}",
     "importJsonHint": "Nhập file Qoder JSON được xuất từ công cụ này.",
@@ -10365,6 +10379,117 @@
       "fromFileDesc": "Chọn bản sao lưu DeepSeek JSON hoặc tệp JSON có trường api_key / token",
       "emptyJson": "Vui lòng dán nội dung JSON",
       "importingJson": "Đang nhập tài khoản JSON DeepSeek..."
+    }
+  },
+  "doubao": {
+    "addAccount": "Thêm tài khoản Doubao",
+    "quickLogin": "Đăng nhập cửa sổ mới",
+    "quickLoginTooltip": "Tạo hồ sơ tách biệt và mở ngay cửa sổ đăng nhập Doubao",
+    "syncAllTooltip": "Đồng bộ trạng thái đăng nhập các cửa sổ Doubao đang mở",
+    "search": "Tìm tên tài khoản Doubao, UID, ghi chú hoặc thẻ...",
+    "flowNotice": {
+      "title": "Hướng dẫn đăng nhập nhiều tài khoản Doubao tách biệt (nhấn để mở/thu gọn)",
+      "desc": "Mỗi tài khoản Doubao có hồ sơ trình duyệt tách biệt hoàn toàn (Cookie và bộ nhớ riêng), hỗ trợ mở nhiều tài khoản cùng lúc không xung đột phiên.",
+      "entryLabel": "Địa chỉ mặc định:"
+    },
+    "sessions": {
+      "runningCount": "Hiện có {{count}} cửa sổ Doubao tách biệt đang chạy",
+      "closeAll": "Đóng tất cả cửa sổ"
+    },
+    "filter": {
+      "label": "Lọc trạng thái",
+      "all": "Tất cả tài khoản",
+      "loggedIn": "Đã đăng nhập",
+      "pending": "Chờ đăng nhập",
+      "running": "Cửa sổ đang mở",
+      "allTags": "Tất cả thẻ"
+    },
+    "sort": {
+      "label": "Sắp xếp",
+      "createdAt": "Thời gian tạo",
+      "lastLoginAt": "Đăng nhập gần nhất"
+    },
+    "status": {
+      "loggedIn": "Đã đăng nhập",
+      "pending": "Chờ đăng nhập",
+      "expired": "Hết hạn phiên",
+      "running": "Đang chạy"
+    },
+    "card": {
+      "sessionLabel": "Mã phiên",
+      "notLoggedIn": "Chưa đăng nhập",
+      "cookies": "Cookie đã lưu",
+      "lastLogin": "Đăng nhập gần nhất"
+    },
+    "table": {
+      "account": "Tài khoản",
+      "status": "Trạng thái",
+      "session": "Mã phiên",
+      "lastLogin": "Đăng nhập gần nhất"
+    },
+    "actions": {
+      "focusWindow": "Hiện cửa sổ",
+      "openChat": "Mở Doubao",
+      "loginWindow": "Đăng nhập Doubao",
+      "syncSession": "Đồng bộ trạng thái",
+      "closeWindow": "Đóng cửa sổ",
+      "editProfile": "Đổi tên / Ghi chú",
+      "resetSession": "Xóa phiên tách biệt"
+    },
+    "empty": {
+      "title": "Chưa có tài khoản Doubao nào",
+      "filtered": "Không có tài khoản nào khớp bộ lọc",
+      "desc": "Tạo môi trường trình duyệt tách biệt cho từng tài khoản Doubao để đăng nhập nhiều tài khoản cùng lúc không trùng cookie, hoặc nhập Cookie / SessionID.",
+      "quickLoginBtn": "Mở cửa sổ đăng nhập Doubao tách biệt"
+    },
+    "tabs": {
+      "webview": "Cửa sổ tách biệt",
+      "cookie": "Nhập Cookie / SessionID",
+      "import": "Nhập JSON"
+    },
+    "add": {
+      "webviewDesc": "Tạo hồ sơ trình duyệt tách biệt và mở thẳng Doubao. Hoàn tất đăng nhập trong cửa sổ để tự động đồng bộ trạng thái.",
+      "labelField": "Tên tài khoản (tùy chọn)",
+      "labelPlaceholder": "VD: Tài khoản chính / Công việc",
+      "noteField": "Ghi chú (tùy chọn)",
+      "notePlaceholder": "Ghi chú mục đích sử dụng",
+      "openLoginBtn": "Tạo & mở cửa sổ đăng nhập Doubao",
+      "creatingWindow": "Đang tạo tài khoản tách biệt và mở cửa sổ..."
+    },
+    "cookie": {
+      "desc": "Dán Cookie Doubao (chứa sessionid), mảng JSON cookie hoặc mỗi dòng một sessionid để nhập hàng loạt.",
+      "inputLabel": "Nhập Cookie / SessionID",
+      "detectedCount": "Đã nhận diện {{count}} thông tin",
+      "detectedEmpty": "Đang chờ sessionid...",
+      "placeholder": "Dán sessionid=xxxx; uid_tt=xxxx (mỗi dòng một tài khoản) hoặc mảng JSON cookie",
+      "invalid": "Không tìm thấy sessionid hoặc Cookie Doubao hợp lệ.",
+      "importing": "Đang nhập {{count}} tài khoản Doubao...",
+      "success": "Đã nhập thành công {{count}} tài khoản Doubao",
+      "partial": "Nhập hoàn tất: {{success}} thành công, {{fail}} thất bại",
+      "importBtn": "Nhập tài khoản",
+      "batchImportBtn": "Nhập hàng loạt ({{count}})"
+    },
+    "import": {
+      "desc": "Khôi phục nhiều tài khoản Doubao từ bản sao lưu JSON đã xuất từ ứng dụng này.",
+      "placeholder": "Dán mảng JSON tài khoản Doubao..."
+    },
+    "edit": {
+      "title": "Chỉnh sửa tài khoản Doubao",
+      "label": "Tên tài khoản",
+      "nickname": "Biệt danh / Số điện thoại (tùy chọn)",
+      "note": "Ghi chú"
+    },
+    "reset": {
+      "title": "Xóa phiên tách biệt",
+      "confirm": "Xóa cookie và bộ nhớ đệm tách biệt của «{{name}}»? Thẻ tài khoản vẫn được giữ lại."
+    },
+    "messages": {
+      "openFailed": "Không thể mở cửa sổ Doubao tách biệt: {{error}}",
+      "windowOpened": "Đã mở cửa sổ đăng nhập tách biệt cho «{{name}}».",
+      "syncLoggedIn": "Đã phát hiện đăng nhập cho «{{name}}» (cookie đã được mã hóa lưu lại).",
+      "syncPending": "Chưa phát hiện phiên đăng nhập cho «{{name}}». Vui lòng đăng nhập trong cửa sổ đang mở trước.",
+      "syncedAll": "Đã đồng bộ trạng thái của {{count}} cửa sổ Doubao đang chạy.",
+      "sessionReset": "Đã xóa bộ nhớ đệm phiên tách biệt của «{{name}}»."
     }
   }
 }

@@ -854,7 +854,8 @@
     "openrouter": "OpenRouter",
     "opencode": "OpenCode",
     "usageStats": "Estadísticas",
-    "deepseek": "DeepSeek"
+    "deepseek": "DeepSeek",
+    "doubao": "Doubao"
   },
   "sponsors": {
     "pageTitle": "Patrocinadores",
@@ -1972,6 +1973,7 @@
       "description": "Cambia solo el fondo de la aplicación. Las tarjetas de cuenta y los controles conservan su aspecto.",
       "presets": "Fondos predefinidos",
       "default": "Predeterminado",
+      "plain": "Sólido",
       "mist": "Niebla",
       "forest": "Bosque",
       "dusk": "Ocaso",
@@ -2102,7 +2104,8 @@
     "filter": {
       "all": "Todas ({{count}})",
       "pro": "PRO ({{count}})​",
-      "ultra": "ULTRA ({{count}})​"
+      "ultra": "ULTRA ({{count}})​",
+      "abnormal": "Incidencias"
     },
     "filters": {
       "all": "Todo"
@@ -2209,8 +2212,11 @@
     "defaultGroup": "Grupo predeterminado",
     "actions": {
       "viewDetails": "Ver detalles",
+      "detailsShort": "Detalles",
+      "moreShort": "Más",
       "viewError": "Ver error",
       "switch": "Cambiar cuenta",
+      "switchShort": "Cambiar",
       "switchTo": "Cambiar a esta cuenta",
       "delete": "Eliminar",
       "deleteSelected": "Eliminar seleccionados",
@@ -2354,6 +2360,14 @@
     "exportError": "Error al exportar: {{error}}",
     "exportModal": {
       "title": "Exportar JSON"
+    },
+    "exportFormat": {
+      "label": "Formato de exportación",
+      "json": "Formato JSON",
+      "rt": "Tokens RT (.txt)",
+      "rtSummary": "{{count}} RT en total (uno por línea), listo para copiar o guardar como archivo .txt.",
+      "rtSummaryWithSkipped": "Se extrajeron {{count}} RT (uno por línea, .txt); se omitieron {{skipped}} cuenta(s) sin Refresh Token.",
+      "rtEmpty": "Ninguna de las cuentas seleccionadas tiene un Refresh Token válido (p. ej., cuentas pendientes de autorización), por lo que no se puede generar la exportación RT."
     },
     "importJsonFailed": "Error al importar JSON: {{error}}",
     "importJsonHint": "Importar un archivo Qoder JSON exportado desde esta herramienta.",
@@ -10365,6 +10379,117 @@
       "fromFileDesc": "Selecciona una copia JSON de DeepSeek o archivo JSON con api_key / token",
       "emptyJson": "Pega el contenido JSON de cuentas",
       "importingJson": "Importando cuentas JSON de DeepSeek..."
+    }
+  },
+  "doubao": {
+    "addAccount": "Añadir cuenta de Doubao",
+    "quickLogin": "Nueva ventana",
+    "quickLoginTooltip": "Crear un perfil aislado y abrir al instante la ventana de inicio de Doubao",
+    "syncAllTooltip": "Sincronizar el estado de las ventanas activas de Doubao",
+    "search": "Buscar nombre de Doubao, UID, nota o etiquetas...",
+    "flowNotice": {
+      "title": "Guía de inicio multicuenta aislado de Doubao (clic para desplegar)",
+      "desc": "Cada cuenta de Doubao usa un perfil de navegador físicamente aislado (cookies y almacenamiento propios) para iniciar varias cuentas a la vez sin conflictos.",
+      "entryLabel": "URL predeterminada:"
+    },
+    "sessions": {
+      "runningCount": "{{count}} ventana(s) aislada(s) de Doubao en ejecución",
+      "closeAll": "Cerrar todas las ventanas"
+    },
+    "filter": {
+      "label": "Filtrar estado",
+      "all": "Todas las cuentas",
+      "loggedIn": "Conectado",
+      "pending": "Pendiente",
+      "running": "Ventana activa",
+      "allTags": "Todas las etiquetas"
+    },
+    "sort": {
+      "label": "Ordenar",
+      "createdAt": "Fecha de creación",
+      "lastLoginAt": "Último acceso"
+    },
+    "status": {
+      "loggedIn": "Conectado",
+      "pending": "Pendiente",
+      "expired": "Sesión expirada",
+      "running": "Activa"
+    },
+    "card": {
+      "sessionLabel": "Token de sesión",
+      "notLoggedIn": "Aún no conectado",
+      "cookies": "Cookies guardadas",
+      "lastLogin": "Último acceso"
+    },
+    "table": {
+      "account": "Cuenta",
+      "status": "Estado",
+      "session": "Token de sesión",
+      "lastLogin": "Último acceso"
+    },
+    "actions": {
+      "focusWindow": "Enfocar ventana",
+      "openChat": "Abrir Doubao",
+      "loginWindow": "Iniciar en Doubao",
+      "syncSession": "Sincronizar sesión",
+      "closeWindow": "Cerrar ventana",
+      "editProfile": "Renombrar / Nota",
+      "resetSession": "Limpiar sesión aislada"
+    },
+    "empty": {
+      "title": "Aún no hay cuentas de Doubao",
+      "filtered": "Ninguna cuenta coincide con el filtro",
+      "desc": "Crea un entorno aislado por cuenta de Doubao para usar varias cuentas simultáneamente sin conflicto de cookies, o importa Cookies / SessionID.",
+      "quickLoginBtn": "Abrir ventana aislada de Doubao"
+    },
+    "tabs": {
+      "webview": "Ventana aislada",
+      "cookie": "Importar Cookie / SessionID",
+      "import": "Importar JSON"
+    },
+    "add": {
+      "webviewDesc": "Crea un perfil aislado y abre Doubao directamente. Inicia sesión dentro de la ventana y el estado se sincronizará automáticamente.",
+      "labelField": "Nombre de cuenta (opcional)",
+      "labelPlaceholder": "p. ej. Principal / Trabajo",
+      "noteField": "Nota (opcional)",
+      "notePlaceholder": "Anota el uso o referencia",
+      "openLoginBtn": "Crear y abrir ventana de Doubao",
+      "creatingWindow": "Creando cuenta aislada y abriendo ventana..."
+    },
+    "cookie": {
+      "desc": "Pega cookies de Doubao (con sessionid), un arreglo JSON de cookies o un sessionid por línea.",
+      "inputLabel": "Entrada de Cookie / SessionID",
+      "detectedCount": "{{count}} credencial(es) detectada(s)",
+      "detectedEmpty": "Esperando sessionid...",
+      "placeholder": "Pega sessionid=xxxx; uid_tt=xxxx (uno por línea) o JSON de cookies",
+      "invalid": "No se detectó un sessionid o cookie de Doubao válido.",
+      "importing": "Importando {{count}} cuenta(s) de Doubao...",
+      "success": "{{count}} cuenta(s) de Doubao importada(s)",
+      "partial": "Importación finalizada: {{success}} exitosas, {{fail}} fallidas",
+      "importBtn": "Importar cuenta",
+      "batchImportBtn": "Importar en lote ({{count}})"
+    },
+    "import": {
+      "desc": "Restaura varias cuentas de Doubao desde una copia JSON exportada por esta aplicación.",
+      "placeholder": "Pega el arreglo JSON de cuentas de Doubao..."
+    },
+    "edit": {
+      "title": "Editar cuenta de Doubao",
+      "label": "Nombre de cuenta",
+      "nickname": "Apodo / Teléfono (opcional)",
+      "note": "Nota"
+    },
+    "reset": {
+      "title": "Limpiar sesión aislada",
+      "confirm": "¿Borrar cookies y caché aislados de «{{name}}»? La tarjeta se conservará para volver a iniciar sesión."
+    },
+    "messages": {
+      "openFailed": "No se pudo abrir la ventana de Doubao: {{error}}",
+      "windowOpened": "Ventana aislada abierta para «{{name}}». Completa el inicio dentro de ella.",
+      "syncLoggedIn": "Sesión activa detectada para «{{name}}» (cookies cifradas guardadas).",
+      "syncPending": "Aún no se detecta sesión activa para «{{name}}». Inicia sesión primero en la ventana.",
+      "syncedAll": "Estado sincronizado para {{count}} ventana(s) activa(s) de Doubao.",
+      "sessionReset": "Caché de sesión aislada limpiado para «{{name}}»."
     }
   }
 }

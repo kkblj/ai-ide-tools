@@ -901,7 +901,8 @@
     "openrouter": "OpenRouter",
     "opencode": "OpenCode",
     "usageStats": "用量统计",
-    "deepseek": "DeepSeek"
+    "deepseek": "DeepSeek",
+    "doubao": "豆包"
   },
   "sponsors": {
     "pageTitle": "赞助商",
@@ -2217,6 +2218,7 @@
       "description": "只更换软件背景，账号卡片和控件保持现有样式。",
       "presets": "预设背景",
       "default": "默认",
+      "plain": "纯色",
       "mist": "雾蓝",
       "forest": "森林",
       "dusk": "暮紫",
@@ -2353,7 +2355,8 @@
     "filter": {
       "all": "全部 ({{count}})",
       "pro": "专业版 ({{count}})",
-      "ultra": "超 ({{count}})"
+      "ultra": "超 ({{count}})",
+      "abnormal": "异常"
     },
     "filters": {
       "all": "全部"
@@ -2460,8 +2463,11 @@
     "defaultGroup": "默认分组",
     "actions": {
       "viewDetails": "查看详情",
+      "detailsShort": "详情",
+      "moreShort": "更多",
       "viewError": "查看错误",
       "switch": "切换账号",
+      "switchShort": "切换",
       "switchTo": "切换到此账号",
       "delete": "删除",
       "deleteSelected": "删除选中",
@@ -2605,6 +2611,14 @@
     "exportError": "导出失败：{{error}}",
     "exportModal": {
       "title": "导出 JSON"
+    },
+    "exportFormat": {
+      "label": "导出格式",
+      "json": "JSON 格式",
+      "rt": "RT 令牌 (.txt)",
+      "rtSummary": "共 {{count}} 条 RT（每行一个），可直接复制或保存为 .txt 文件。",
+      "rtSummaryWithSkipped": "已提取 {{count}} 条 RT（每行一个，.txt），跳过 {{skipped}} 个无 Refresh Token 的账号。",
+      "rtEmpty": "所选账号均缺少有效的 Refresh Token（例如待授权账号），无法生成 RT 导出内容。"
     },
     "importJsonFailed": "JSON 导入失败：{{error}}",
     "importJsonHint": "导入由本工具导出的 Qoder JSON 文件。",
@@ -10365,6 +10379,117 @@
       "fromFileDesc": "选择导出的 DeepSeek JSON 备份或含 api_key / token 字段的 JSON 文件",
       "emptyJson": "请粘贴账号 JSON 内容",
       "importingJson": "正在导入 DeepSeek JSON 账号..."
+    }
+  },
+  "doubao": {
+    "addAccount": "添加豆包账号",
+    "quickLogin": "新窗口登录",
+    "quickLoginTooltip": "新建隔离环境并立即打开豆包登录窗口",
+    "syncAllTooltip": "同步运行中窗口的登录态",
+    "search": "搜索豆包账号名称、UID、备注或标签...",
+    "flowNotice": {
+      "title": "豆包多账号独立登录说明（点击展开/收起）",
+      "desc": "每个豆包账号均分配物理隔离的独立浏览器环境（独立 Cookie 与存储目录），支持同时打开多个豆包账号窗口互不串号；在窗口内完成手机验证码或抖音扫码登录后会自动保存登录态，下次点击即可直达对话。",
+      "entryLabel": "默认入口："
+    },
+    "sessions": {
+      "runningCount": "当前有 {{count}} 个豆包独立窗口正在运行",
+      "closeAll": "关闭全部窗口"
+    },
+    "filter": {
+      "label": "筛选状态",
+      "all": "全部账号",
+      "loggedIn": "已登录",
+      "pending": "待登录",
+      "running": "窗口运行中",
+      "allTags": "全部标签"
+    },
+    "sort": {
+      "label": "排序",
+      "createdAt": "按创建时间",
+      "lastLoginAt": "按最近登录"
+    },
+    "status": {
+      "loggedIn": "已登录",
+      "pending": "待登录",
+      "expired": "登录已失效",
+      "running": "运行中"
+    },
+    "card": {
+      "sessionLabel": "会话凭证",
+      "notLoggedIn": "尚未在独立窗口登录",
+      "cookies": "已保存 Cookie",
+      "lastLogin": "最近登录"
+    },
+    "table": {
+      "account": "账号",
+      "status": "登录态",
+      "session": "会话凭证",
+      "lastLogin": "最近登录"
+    },
+    "actions": {
+      "focusWindow": "聚焦窗口",
+      "openChat": "打开豆包",
+      "loginWindow": "登录豆包",
+      "syncSession": "立即同步窗口登录态",
+      "closeWindow": "关闭独立窗口",
+      "editProfile": "重命名 / 编辑备注",
+      "resetSession": "清除独立登录态"
+    },
+    "empty": {
+      "title": "还没有豆包账号",
+      "filtered": "没有匹配当前筛选条件的账号",
+      "desc": "点击下方按钮即可为每个账号创建独立隔离的豆包网页登录环境，支持多账号同时在线、互不串号，也支持 Cookie / SessionID 快速导入。",
+      "quickLoginBtn": "打开独立窗口登录豆包"
+    },
+    "tabs": {
+      "webview": "独立窗口登录",
+      "cookie": "Cookie / SessionID",
+      "import": "JSON 导入"
+    },
+    "add": {
+      "webviewDesc": "为新账号创建物理隔离的独立浏览器环境并直接打开豆包官网，在窗口内使用手机号验证码或抖音扫码登录即可自动同步状态，支持同时登录多个账号。",
+      "labelField": "账号名称（可选）",
+      "labelPlaceholder": "例如：主号 / 工作号 / 手机号尾号",
+      "noteField": "备注（可选）",
+      "notePlaceholder": "记录用途或绑定信息",
+      "openLoginBtn": "创建并打开豆包登录窗口",
+      "creatingWindow": "正在创建独立账号并打开豆包窗口..."
+    },
+    "cookie": {
+      "desc": "粘贴浏览器导出的豆包 Cookie（含 sessionid / sessionid_ss / sid_tt）、Cookie JSON 数组或每行一个 sessionid，支持批量导入并在打开窗口时自动注入登录态。",
+      "inputLabel": "Cookie / SessionID 输入",
+      "detectedCount": "已识别 {{count}} 条凭证",
+      "detectedEmpty": "等待输入 sessionid...",
+      "placeholder": "粘贴 sessionid=xxxx; uid_tt=xxxx（每行一个账号），或直接粘贴 Cookie JSON 数组",
+      "invalid": "未识别到有效的 sessionid 或包含 sessionid 的 Cookie 文本。",
+      "importing": "正在导入 {{count}} 个豆包账号...",
+      "success": "成功导入 {{count}} 个豆包账号",
+      "partial": "导入完成：成功 {{success}} 个，失败 {{fail}} 个",
+      "importBtn": "导入账号",
+      "batchImportBtn": "批量导入 ({{count}})"
+    },
+    "import": {
+      "desc": "从本软件导出的豆包 JSON 备份文件恢复多账号配置与会话凭证。",
+      "placeholder": "粘贴豆包账号 JSON 数组..."
+    },
+    "edit": {
+      "title": "编辑豆包账号信息",
+      "label": "账号名称",
+      "nickname": "豆包昵称 / 手机号（可选）",
+      "note": "备注"
+    },
+    "reset": {
+      "title": "清除独立登录态",
+      "confirm": "确认清除「{{name}}」的独立浏览器 Cookie 与缓存目录吗？账号卡片本身会保留，下次打开窗口需重新登录。"
+    },
+    "messages": {
+      "openFailed": "打开豆包独立窗口失败：{{error}}",
+      "windowOpened": "已为「{{name}}」打开独立登录窗口，请在窗口内完成豆包登录。",
+      "syncLoggedIn": "已检测到「{{name}}」登录成功（Cookie 已自动加密保存）。",
+      "syncPending": "「{{name}}」暂未检测到登录态，请先在打开的豆包窗口内完成登录。",
+      "syncedAll": "已同步 {{count}} 个运行中豆包窗口的登录状态。",
+      "sessionReset": "已清除「{{name}}」的独立会话缓存，重新打开窗口即可登录新账号。"
     }
   }
 }

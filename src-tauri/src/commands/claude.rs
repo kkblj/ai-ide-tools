@@ -32,7 +32,16 @@ pub(crate) fn posix_shell_quote(value: &str) -> String {
 
 #[cfg(target_os = "windows")]
 pub(crate) fn powershell_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "''"))
+    let mut escaped = String::with_capacity(value.len() + 2);
+    escaped.push('\'');
+    for ch in value.chars() {
+        escaped.push(ch);
+        if matches!(ch, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
+            escaped.push(ch);
+        }
+    }
+    escaped.push('\'');
+    escaped
 }
 
 #[cfg(target_os = "macos")]
@@ -40,7 +49,14 @@ fn escape_applescript(value: &str) -> String {
     value
         .replace('\\', "\\\\")
         .replace('"', "\\\"")
+        .replace('\r', "\\r")
         .replace('\n', "\\n")
+}
+
+fn is_valid_env_key(key: &str) -> bool {
+    let mut chars = key.chars();
+    matches!(chars.next(), Some(first) if first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
 }
 
 fn normalize_cli_working_dir(working_dir: &str) -> Result<String, String> {
@@ -77,6 +93,10 @@ pub(crate) fn build_claude_cli_command_for_context(
             command_parts.push(format!("$env:CLAUDE_CONFIG_DIR={}", powershell_quote(dir)));
         }
         for (key, value) in env {
+            if !is_valid_env_key(key) {
+                logger::log_warn(&format!("[Claude CLI] 跳过非法环境变量名: {}", key));
+                continue;
+            }
             command_parts.push(format!("$env:{}={}", key, powershell_quote(value)));
         }
 
@@ -104,6 +124,10 @@ pub(crate) fn build_claude_cli_command_for_context(
             env_parts.push(format!("CLAUDE_CONFIG_DIR={}", posix_shell_quote(dir)));
         }
         for (key, value) in env {
+            if !is_valid_env_key(key) {
+                logger::log_warn(&format!("[Claude CLI] 跳过非法环境变量名: {}", key));
+                continue;
+            }
             env_parts.push(format!("{}={}", key, posix_shell_quote(value)));
         }
 
@@ -132,6 +156,11 @@ fn build_claude_cli_command(
     working_dir: &str,
     env: &BTreeMap<String, String>,
 ) -> Result<String, String> {
+    for key in env.keys() {
+        if !is_valid_env_key(key) {
+            return Err(format!("非法的 Claude CLI 环境变量名: {}", key));
+        }
+    }
     let working_dir = normalize_cli_working_dir(working_dir)?;
     Ok(build_claude_cli_command_for_context(
         Some(&working_dir),
@@ -224,12 +253,22 @@ pub(crate) fn execute_claude_cli_command(
 
     #[cfg(target_os = "windows")]
     {
+        use base64::Engine as _;
+        use std::os::windows::process::CommandExt;
+        const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+
         let terminal_key = terminal.to_ascii_lowercase();
         let shell = if terminal_key == "pwsh" {
             "pwsh"
         } else {
             "powershell"
         };
+        let encoded = base64::engine::general_purpose::STANDARD.encode(
+            command
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>(),
+        );
         let mut cmd = if terminal_key == "wt" {
             let mut command_process = Command::new("wt");
             command_process.args([
@@ -237,23 +276,21 @@ pub(crate) fn execute_claude_cli_command(
                 "-NoExit",
                 "-ExecutionPolicy",
                 "Bypass",
-                "-Command",
-                command,
+                "-EncodedCommand",
+                &encoded,
             ]);
             command_process
         } else {
-            let mut command_process = Command::new("cmd");
-            command_process.args([
-                "/C",
-                "start",
-                "",
-                shell,
-                "-NoExit",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-Command",
-                command,
-            ]);
+            let mut command_process = Command::new(shell);
+            command_process
+                .args([
+                    "-NoExit",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-EncodedCommand",
+                    &encoded,
+                ])
+                .creation_flags(CREATE_NEW_CONSOLE);
             command_process
         };
 

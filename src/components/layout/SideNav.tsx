@@ -85,6 +85,7 @@ const PAGE_PLATFORM_MAP: Partial<Record<Page, PlatformId>> = {
   workbuddy_ai: 'workbuddy_ai',
   minimaxcode: 'minimaxcode',
   deepseek: 'deepseek',
+  doubao: 'doubao',
   gemini: 'gemini', opencode: 'opencode', openclaw: 'openclaw', hermes: 'hermes', kimi: 'kimi', pi: 'pi', omp: 'omp',
 };
 

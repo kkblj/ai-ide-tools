@@ -278,3 +278,66 @@ fn discovery_reads_actual_gui_id_and_rejects_runner_traversal_and_ambiguity() {
         );
     }
 }
+
+#[test]
+fn default_instance_isolates_electron_user_data_dir_per_account_and_matches_default_process() {
+    let _lock = crate::modules::test_support::env_lock()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    let temp = tempfile::tempdir().expect("temp data dir");
+    let previous = std::env::var_os("COCKPIT_TOOLS_TEST_DATA_DIR");
+    std::env::set_var("COCKPIT_TOOLS_TEST_DATA_DIR", temp.path());
+
+    let dir_a = crate::modules::codex_instance::get_default_account_app_user_data_dir("acct-a")
+        .expect("dir a");
+    let dir_b = crate::modules::codex_instance::get_default_account_app_user_data_dir("acct-b")
+        .expect("dir b");
+    assert_ne!(dir_a, dir_b);
+    assert!(crate::modules::codex_instance::is_default_account_app_user_data_dir(&dir_a));
+    assert!(!crate::modules::codex_instance::is_default_account_app_user_data_dir(
+        &temp.path().join("instances").join("codex-app-data").join("managed-1")
+    ));
+    assert!(is_codex_windows_default_process_dir(
+        dir_a.to_str(),
+        &HashSet::new()
+    ));
+    assert!(codex_proxy_profile_matches(dir_a.to_str(), None));
+    assert_eq!(
+        crate::modules::codex_instance::resolve_default_account_profile_key(Some(
+            crate::modules::codex_instance::CODEX_API_SERVICE_BIND_ACCOUNT_ID
+        )),
+        None
+    );
+
+    let mut cmd = Command::new("codex.exe");
+    prepare_codex_windows_default_command_with_profile(
+        &mut cmd,
+        &["--remote-debugging-port=9222".to_string()],
+        None,
+        Some(&dir_a),
+    );
+    let args: Vec<String> = cmd
+        .get_args()
+        .map(|value| value.to_string_lossy().into_owned())
+        .collect();
+    assert!(args.contains(&format!("--user-data-dir={}", dir_a.to_string_lossy())));
+    let envs: std::collections::HashMap<String, Option<String>> = cmd
+        .get_envs()
+        .map(|(k, v)| {
+            (
+                k.to_string_lossy().into_owned(),
+                v.map(|val| val.to_string_lossy().into_owned()),
+            )
+        })
+        .collect();
+    assert_eq!(
+        envs.get("CODEX_ELECTRON_USER_DATA_PATH").and_then(|v| v.as_deref()),
+        Some(dir_a.to_string_lossy().as_ref())
+    );
+    assert_eq!(envs.get("CODEX_HOME"), Some(&None));
+
+    match previous {
+        Some(value) => std::env::set_var("COCKPIT_TOOLS_TEST_DATA_DIR", value),
+        None => std::env::remove_var("COCKPIT_TOOLS_TEST_DATA_DIR"),
+    }
+}

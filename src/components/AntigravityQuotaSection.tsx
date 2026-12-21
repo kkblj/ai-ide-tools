@@ -1,4 +1,5 @@
 import type { TFunction } from 'i18next';
+import { Clock } from 'lucide-react';
 import type { AgQuotaDisplayItem } from '../presentation/platformAccountPresentation';
 import { formatResetTimeDisplay, getQuotaClass } from '../utils/account';
 
@@ -12,8 +13,8 @@ interface Props {
 
 const PAID_BUCKET_WINDOWS: ReadonlyArray<{ key: string; label: string }> = [
   { key: 'gemini:5h', label: 'Gemini · 5h' },
-  { key: 'gemini:weekly', label: 'Gemini · Weekly' },
   { key: 'claude:5h', label: 'Claude · 5h' },
+  { key: 'gemini:weekly', label: 'Gemini · Weekly' },
   { key: 'claude:weekly', label: 'Claude · Weekly' },
 ];
 
@@ -27,6 +28,41 @@ const BUCKET_KEYS = new Set(PAID_BUCKET_WINDOWS.map((window) => window.key));
 function compactResetText(fullReset: string): string {
   const idx = fullReset.indexOf(' (');
   return idx > 0 ? fullReset.slice(0, idx) : fullReset;
+}
+
+function getQuotaBrandKind(key: string, label: string): 'gemini' | 'claude' | 'carbon' | 'other' {
+  const lower = `${key} ${label}`.toLowerCase();
+  if (lower.includes('carbon')) return 'carbon';
+  if (lower.includes('claude') || lower.includes('3p')) return 'claude';
+  if (lower.includes('gemini')) return 'gemini';
+  return 'other';
+}
+
+function QuotaBrandIcon({ kind }: { kind: 'gemini' | 'claude' | 'carbon' | 'other' }) {
+  if (kind === 'claude') {
+    return (
+      <svg className="ag-quota-brand-svg is-claude" viewBox="0 0 16 16" width="12" height="12" fill="none" aria-hidden="true">
+        <path
+          d="M8 1.5V14.5M2.37 4.75L13.63 11.25M13.63 4.75L2.37 11.25"
+          stroke="currentColor"
+          strokeWidth="1.75"
+          strokeLinecap="round"
+        />
+      </svg>
+    );
+  }
+  if (kind === 'carbon') {
+    return (
+      <svg className="ag-quota-brand-svg is-carbon" viewBox="0 0 16 16" width="12" height="12" fill="currentColor" aria-hidden="true">
+        <path d="M8 1.5L13.5 8L8 14.5L2.5 8L8 1.5Z" />
+      </svg>
+    );
+  }
+  return (
+    <svg className={`ag-quota-brand-svg is-${kind}`} viewBox="0 0 16 16" width="12" height="12" fill="currentColor" aria-hidden="true">
+      <path d="M8 1C8.55 4.85 11.15 7.45 15 8C11.15 8.55 8.55 11.15 8 15C7.45 11.15 4.85 8.55 1 8C4.85 7.45 7.45 4.85 8 1Z" />
+    </svg>
+  );
 }
 
 export function AntigravityQuotaSection({
@@ -55,23 +91,15 @@ export function AntigravityQuotaSection({
     const quotaClass = percentage == null ? 'neutral' : getQuotaClass(percentage);
     const fullReset = blockedReason || (item?.resetTime ? formatResetTimeDisplay(item.resetTime, t) : '');
     const shortReset = blockedReason || (fullReset ? compactResetText(fullReset) : '');
+    const brandKind = getQuotaBrandKind(key, label);
+    const isWeekly = key.includes('weekly') || label.toLowerCase().includes('weekly');
 
     return (
       <div
         key={key}
-        className={`ag-quota-cell ${quotaClass}${fullWidth ? ' ag-quota-cell--full' : ''}`}
+        className={`ag-quota-cell ${quotaClass} is-${brandKind}${isWeekly ? ' is-weekly' : ' is-short'}${fullWidth ? ' ag-quota-cell--full' : ''}`}
+        title={fullReset || undefined}
       >
-        <div className="ag-quota-cell-head">
-          <span className="ag-quota-cell-label" title={label}>
-            {label}
-          </span>
-          <span
-            className={`ag-quota-cell-pct ${quotaClass}`}
-            title={blockedReason || (percentage == null ? t('overview.noQuotaData') : undefined)}
-          >
-            {percentage == null ? '—' : `${percentage}%`}
-          </span>
-        </div>
         <div className="ag-quota-bar-track" aria-hidden="true">
           {percentage != null && (
             <div
@@ -80,11 +108,29 @@ export function AntigravityQuotaSection({
             />
           )}
         </div>
-        {shortReset ? (
-          <div className="ag-quota-cell-reset" title={fullReset}>
-            {shortReset}
-          </div>
-        ) : null}
+        <div className="ag-quota-cell-content">
+          <span className="ag-quota-cell-brand" aria-hidden="true">
+            <QuotaBrandIcon kind={brandKind} />
+          </span>
+          <span className="ag-quota-cell-label" title={label}>
+            {label}
+          </span>
+          {shortReset ? (
+            <span
+              className={`ag-quota-cell-reset${isWeekly ? ' is-weekly' : ' is-short'}${item?.blockedByWeekly ? ' is-blocked' : ''}`}
+              title={fullReset}
+            >
+              <Clock size={11} className="ag-quota-reset-icon" aria-hidden="true" />
+              <span>{shortReset}</span>
+            </span>
+          ) : null}
+          <span
+            className={`ag-quota-cell-pct ${quotaClass}`}
+            title={blockedReason || (percentage == null ? t('overview.noQuotaData') : undefined)}
+          >
+            {percentage == null ? '—' : `${percentage}%`}
+          </span>
+        </div>
       </div>
     );
   };

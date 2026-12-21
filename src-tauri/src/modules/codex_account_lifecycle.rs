@@ -564,6 +564,8 @@ fn upsert_account_with_hints_and_reauth_target(
         acc.user_id = user_id;
         acc.plan_type = plan_type.clone();
         acc.subscription_active_until = subscription_active_until.clone();
+        acc.subscription_query_last_error = None;
+        acc.subscription_query_next_retry_at = None;
         acc.account_id = account_id.clone();
         acc.organization_id = organization_id.clone();
         acc.update_last_used();
@@ -788,6 +790,15 @@ pub fn remove_accounts(account_ids: &[String]) -> Result<(), String> {
     drop(_guard);
     for id in &deleted_account_ids {
         crate::modules::codex_device_restrictions::retire_account(id);
+        crate::modules::codex_oauth::retire_account_stable_id(id);
+        if let Err(error) =
+            crate::modules::codex_instance::delete_default_account_app_user_data_dir(id)
+        {
+            logger::log_warn(&format!(
+                "[Codex Account] 清理默认实例账号隔离目录失败: account_id={}, error={}",
+                id, error
+            ));
+        }
     }
     // 账号删除后，引用它的混合模型路由必须自动关闭（渠道配置保留），
     // 否则后台监控会反复尝试恢复失败的网关，并弹出与删除账号无关的报错。

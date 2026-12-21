@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useEscCloseTopmost } from "../hooks/useEscClose";
 import { Check, ChevronDown } from "lucide-react";
@@ -56,9 +56,11 @@ export function SingleSelectDropdown({
   useEscCloseTopmost(open, closeMenu, menuRef);
   useEffect(() => {
     if (open && menuStyle) {
-      (searchRef.current
+      const target =
+        searchRef.current
         ?? menuRef.current?.querySelector<HTMLElement>(`${ENABLED_OPTION_SELECTOR}[aria-selected="true"]`)
-        ?? menuRef.current?.querySelector<HTMLElement>(ENABLED_OPTION_SELECTOR))?.focus();
+        ?? menuRef.current?.querySelector<HTMLElement>(ENABLED_OPTION_SELECTOR);
+      target?.focus({ preventScroll: true });
     }
   }, [open, Boolean(menuStyle)]);
   useEffect(() => {
@@ -70,8 +72,11 @@ export function SingleSelectDropdown({
     [options, value],
   );
 
-  useEffect(() => {
-    if (!open) return;
+  useLayoutEffect(() => {
+    if (!open) {
+      setMenuStyle(null);
+      return;
+    }
 
     const updateMenuPosition = (event?: Event) => {
       const eventTarget = event?.target;

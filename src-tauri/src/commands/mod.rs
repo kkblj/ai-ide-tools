@@ -30,6 +30,7 @@ pub mod cursor;
 pub mod cursor_instance;
 pub mod data_transfer;
 pub mod deepseek;
+pub mod doubao;
 pub mod github_copilot;
 pub mod github_copilot_instance;
 pub mod grok;

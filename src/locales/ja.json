@@ -854,7 +854,8 @@
     "openrouter": "OpenRouter",
     "opencode": "OpenCode",
     "usageStats": "使用量統計",
-    "deepseek": "DeepSeek"
+    "deepseek": "DeepSeek",
+    "doubao": "豆包 (Doubao)"
   },
   "sponsors": {
     "pageTitle": "スポンサー",
@@ -1972,6 +1973,7 @@
       "description": "アプリの背景だけを変更します。アカウントカードや操作部分の外観は変わりません。",
       "presets": "背景プリセット",
       "default": "標準",
+      "plain": "単色",
       "mist": "霧青",
       "forest": "森林",
       "dusk": "夕暮れ",
@@ -2102,7 +2104,8 @@
     "filter": {
       "all": "すべて ({{count}})",
       "pro": "プロ ({{count}})",
-      "ultra": "ウルトラ ({{count}})"
+      "ultra": "ウルトラ ({{count}})",
+      "abnormal": "異常"
     },
     "filters": {
       "all": "すべて"
@@ -2209,8 +2212,11 @@
     "defaultGroup": "デフォルトグループ",
     "actions": {
       "viewDetails": "詳細を見る",
+      "detailsShort": "詳細",
+      "moreShort": "その他",
       "viewError": "エラーを表示",
       "switch": "アカウント切替",
+      "switchShort": "切替",
       "switchTo": "このアカウントに切替",
       "delete": "削除",
       "deleteSelected": "選択項目を削除",
@@ -2354,6 +2360,14 @@
     "exportError": "エクスポートに失敗: {{error}}",
     "exportModal": {
       "title": "JSON をエクスポート"
+    },
+    "exportFormat": {
+      "label": "エクスポート形式",
+      "json": "JSON 形式",
+      "rt": "RT トークン (.txt)",
+      "rtSummary": "合計 {{count}} 件の RT（1 行に 1 件）をそのままコピー、または .txt として保存できます。",
+      "rtSummaryWithSkipped": "{{count}} 件の RT（1 行に 1 件、.txt）を抽出しました。Refresh Token のない {{skipped}} 件のアカウントはスキップしました。",
+      "rtEmpty": "選択したアカウントには有効な Refresh Token がないため（未認証アカウントなど）、RT 形式でエクスポートできません。"
     },
     "importJsonFailed": "JSON インポートに失敗: {{error}}",
     "importJsonHint": "本ツールでエクスポートした Qoder JSON ファイルをインポートします。",
@@ -10365,6 +10379,117 @@
       "fromFileDesc": "エクスポートした DeepSeek JSON または api_key / token を含む JSON ファイルを選択",
       "emptyJson": "JSON コンテンツを貼り付けてください",
       "importingJson": "DeepSeek JSON アカウントをインポート中..."
+    }
+  },
+  "doubao": {
+    "addAccount": "豆包アカウントを追加",
+    "quickLogin": "新規ウィンドウでログイン",
+    "quickLoginTooltip": "分離プロファイルを作成し、豆包ログインウィンドウをすぐに開く",
+    "syncAllTooltip": "開いているウィンドウのログイン状態を同期",
+    "search": "アカウント名、UID、メモ、タグを検索...",
+    "flowNotice": {
+      "title": "豆包マルチアカウント分離ログインの説明（クリックで展開/折りたたみ）",
+      "desc": "各アカウントに物理的に分離されたブラウザ環境（独立した Cookie・ストレージ）を割り当てます。複数アカウントのウィンドウを同時に開いてもセッションは競合しません。",
+      "entryLabel": "既定 URL："
+    },
+    "sessions": {
+      "runningCount": "現在 {{count}} 個の豆包ウィンドウが稼働中",
+      "closeAll": "すべてのウィンドウを閉じる"
+    },
+    "filter": {
+      "label": "状態フィルター",
+      "all": "すべてのアカウント",
+      "loggedIn": "ログイン済み",
+      "pending": "未ログイン",
+      "running": "ウィンドウ稼働中",
+      "allTags": "すべてのタグ"
+    },
+    "sort": {
+      "label": "並び替え",
+      "createdAt": "作成日時順",
+      "lastLoginAt": "最終ログイン順"
+    },
+    "status": {
+      "loggedIn": "ログイン済み",
+      "pending": "未ログイン",
+      "expired": "期限切れ",
+      "running": "稼働中"
+    },
+    "card": {
+      "sessionLabel": "セッション認証",
+      "notLoggedIn": "まだログインしていません",
+      "cookies": "保存済み Cookie",
+      "lastLogin": "最終ログイン"
+    },
+    "table": {
+      "account": "アカウント",
+      "status": "ログイン状態",
+      "session": "セッション認証",
+      "lastLogin": "最終ログイン"
+    },
+    "actions": {
+      "focusWindow": "ウィンドウを表示",
+      "openChat": "豆包を開く",
+      "loginWindow": "豆包にログイン",
+      "syncSession": "ログイン状態を同期",
+      "closeWindow": "ウィンドウを閉じる",
+      "editProfile": "名前変更 / メモ編集",
+      "resetSession": "セッションをクリア"
+    },
+    "empty": {
+      "title": "豆包アカウントがまだありません",
+      "filtered": "条件に一致するアカウントがありません",
+      "desc": "アカウントごとに独立した豆包ログイン環境を作成して複数アカウントを同時利用できます。Cookie / SessionID インポートにも対応しています。",
+      "quickLoginBtn": "分離ウィンドウで豆包にログイン"
+    },
+    "tabs": {
+      "webview": "分離ウィンドウログイン",
+      "cookie": "Cookie / SessionID 読込",
+      "import": "JSON インポート"
+    },
+    "add": {
+      "webviewDesc": "新しいアカウント用の独立ブラウザ環境を作成して豆包を開きます。ウィンドウ内で SMS または抖音 QR ログインを完了すると自動的に同期されます。",
+      "labelField": "アカウント名（任意）",
+      "labelPlaceholder": "例：メイン / 仕事用",
+      "noteField": "メモ（任意）",
+      "notePlaceholder": "用途や補足を入力",
+      "openLoginBtn": "作成してログインウィンドウを開く",
+      "creatingWindow": "独立アカウントを作成しウィンドウを開いています..."
+    },
+    "cookie": {
+      "desc": "ブラウザから取得した豆包 Cookie（sessionid 等）、Cookie JSON 配列、または 1 行 1 件の sessionid を貼り付けて一括インポートできます。",
+      "inputLabel": "Cookie / SessionID 入力",
+      "detectedCount": "{{count}} 件の認証情報を検出",
+      "detectedEmpty": "sessionid を入力してください...",
+      "placeholder": "sessionid=xxxx; uid_tt=xxxx（1 行 1 アカウント）または Cookie JSON 配列を貼り付け",
+      "invalid": "有効な sessionid または豆包 Cookie が見つかりませんでした。",
+      "importing": "{{count}} 件の豆包アカウントをインポート中...",
+      "success": "{{count}} 件の豆包アカウントをインポートしました",
+      "partial": "インポート完了：成功 {{success}} 件、失敗 {{fail}} 件",
+      "importBtn": "アカウントをインポート",
+      "batchImportBtn": "一括インポート ({{count}})"
+    },
+    "import": {
+      "desc": "このアプリからエクスポートした豆包 JSON バックアップから複数アカウントを復元します。",
+      "placeholder": "豆包アカウント JSON 配列を貼り付け..."
+    },
+    "edit": {
+      "title": "豆包アカウント情報を編集",
+      "label": "アカウント名",
+      "nickname": "ニックネーム / 電話番号（任意）",
+      "note": "メモ"
+    },
+    "reset": {
+      "title": "独立セッションをクリア",
+      "confirm": "「{{name}}」の独立ブラウザ Cookie とキャッシュを削除しますか？アカウント項目自体は残り、次回再ログインできます。"
+    },
+    "messages": {
+      "openFailed": "豆包ウィンドウを開けませんでした：{{error}}",
+      "windowOpened": "「{{name}}」の独立ログインウィンドウを開きました。ウィンドウ内でログインしてください。",
+      "syncLoggedIn": "「{{name}}」のログインを確認しました（Cookie を暗号化保存済み）。",
+      "syncPending": "「{{name}}」のログイン状態はまだ検出されていません。開いたウィンドウ内でログインしてください。",
+      "syncedAll": "稼働中の {{count}} 個の豆包ウィンドウを同期しました。",
+      "sessionReset": "「{{name}}」の独立セッションキャッシュを消去しました。"
     }
   }
 }

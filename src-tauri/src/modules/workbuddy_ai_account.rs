@@ -486,8 +486,20 @@ impl Drop for ClientWriteLock {
     }
 }
 
-fn write_client_session(path: &Path, session: &Value) -> Result<(), String> {
-    let _client_lock = ClientWriteLock::acquire(path)?;
+struct PreparedClientSessionWrite {
+    _client_lock: ClientWriteLock,
+    path: PathBuf,
+    old: Option<String>,
+    marker: PathBuf,
+    previous_marker: Option<String>,
+    content: String,
+}
+
+fn prepare_client_session_write(
+    path: &Path,
+    session: &Value,
+) -> Result<PreparedClientSessionWrite, String> {
+    let client_lock = ClientWriteLock::acquire(path)?;
     let old = read_optional(path)?;
     let marker = workbuddy_account::workbuddy_logout_marker_path(path);
     let previous_marker = read_optional(&marker)?;
@@ -507,20 +519,70 @@ fn write_client_session(path: &Path, session: &Value) -> Result<(), String> {
         session.clone()
     };
     let content = serde_json::to_string_pretty(&written).map_err(|error| error.to_string())?;
-    if !atomic_write::replace_private_string_if_matches(path, old.as_deref(), Some(&content))? {
+    Ok(PreparedClientSessionWrite {
+        _client_lock: client_lock,
+        path: path.to_path_buf(),
+        old,
+        marker,
+        previous_marker,
+        content,
+    })
+}
+
+fn commit_client_session_write(prepared: &PreparedClientSessionWrite) -> Result<(), String> {
+    if !atomic_write::replace_private_string_if_matches(
+        &prepared.path,
+        prepared.old.as_deref(),
+        Some(&prepared.content),
+    )? {
         return Err("WORKBUDDY_AI_CLIENT_SESSION_CHANGED".into());
     }
-    let clear_marker =
-        atomic_write::replace_string_if_matches(&marker, previous_marker.as_deref(), None);
+    let clear_marker = atomic_write::replace_string_if_matches(
+        &prepared.marker,
+        prepared.previous_marker.as_deref(),
+        None,
+    );
     if !matches!(clear_marker, Ok(true)) {
-        atomic_write::replace_private_string_if_matches(path, Some(&content), old.as_deref())?;
+        atomic_write::replace_private_string_if_matches(
+            &prepared.path,
+            Some(&prepared.content),
+            prepared.old.as_deref(),
+        )?;
         clear_marker?;
         return Err("WORKBUDDY_AI_CLIENT_SESSION_CHANGED".into());
     }
-    if read_optional(path)?.as_deref() != Some(content.as_str()) || marker.exists() {
+    if read_optional(&prepared.path)?.as_deref() != Some(prepared.content.as_str())
+        || prepared.marker.exists()
+    {
         return Err("WORKBUDDY_AI_CLIENT_SESSION_CHANGED".into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+fn write_client_session(path: &Path, session: &Value) -> Result<(), String> {
+    let prepared = prepare_client_session_write(path, session)?;
+    commit_client_session_write(&prepared)
+}
+
+fn default_config_dir() -> Option<PathBuf> {
+    dirs::home_dir().map(|home| home.join(".workbuddy-ai"))
+}
+
+fn parse_client_account_scope(raw: &str) -> Option<(String, Option<String>)> {
+    let session: Value = serde_json::from_str(raw).ok()?;
+    let account = &session["account"];
+    let uid = account["uid"]
+        .as_str()
+        .map(str::trim)
+        .filter(|uid| !uid.is_empty())?
+        .to_owned();
+    let enterprise = account["enterpriseId"]
+        .as_str()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned);
+    Some((uid, enterprise))
 }
 
 pub fn switch(id: &str) -> Result<(), String> {
@@ -539,7 +601,59 @@ pub fn switch(id: &str) -> Result<(), String> {
         .ok_or("WORKBUDDY_AI_MISSING_SESSION")?;
     let session = session.clone();
     drop(_guard);
-    write_client_session(&path, &session)?;
+
+    let prepared = prepare_client_session_write(&path, &session)?;
+    let mut db_backup = None;
+    if super::config::get_user_config().workbuddy_share_sessions_on_switch {
+        if let Some(config_dir) = default_config_dir() {
+            if let Some(target_uid) = session["account"]["uid"]
+                .as_str()
+                .map(str::trim)
+                .filter(|uid| !uid.is_empty())
+            {
+                let target_enterprise = session["account"]["enterpriseId"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty());
+                let current_scope = if prepared.previous_marker.is_some() {
+                    None
+                } else {
+                    prepared
+                        .old
+                        .as_deref()
+                        .and_then(parse_client_account_scope)
+                };
+                let source_scope = current_scope.as_ref().map(|(uid, enterprise)| {
+                    super::workbuddy_session_transfer::WorkbuddyAccountScope {
+                        uid: uid.as_str(),
+                        enterprise_id: enterprise.as_deref(),
+                    }
+                });
+                let (_, backup) =
+                    super::workbuddy_session_transfer::transfer_sessions_for_config_dir(
+                        &config_dir,
+                        source_scope,
+                        super::workbuddy_session_transfer::WorkbuddyAccountScope {
+                            uid: target_uid,
+                            enterprise_id: target_enterprise,
+                        },
+                    )?;
+                db_backup = backup;
+            }
+        }
+    }
+
+    if let Err(error) = commit_client_session_write(&prepared) {
+        if let Some(backup) = db_backup {
+            if let Err(restore_error) = backup.restore() {
+                super::logger::log_warn(&format!(
+                    "[WorkBuddy AI] Could not restore session database backup after auth write failure: {restore_error}"
+                ));
+            }
+        }
+        return Err(error);
+    }
+    drop(prepared);
     let _guard = WRITE.lock().map_err(|error| error.to_string())?;
     if let Ok(mut account) = load(id) {
         account.last_switched_at = Some(chrono::Utc::now().timestamp());

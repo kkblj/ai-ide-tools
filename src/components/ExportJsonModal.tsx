@@ -12,6 +12,7 @@ interface ExportJsonModalProps {
   active?: boolean;
   title: string;
   jsonContent: string;
+  maskPreviewContent?: (content: string) => string;
   customContent?: ReactNode;
   errorMessage?: string | null;
   errorScrollKey?: string | number;
@@ -73,15 +74,20 @@ function maskJsonPreviewContent(jsonContent: string): string {
 export function ExportJsonPreview({
   jsonContent,
   hidden,
+  maskPreviewContent,
   className = 'export-json-textarea',
 }: {
   jsonContent: string;
   hidden: boolean;
+  maskPreviewContent?: (content: string) => string;
   className?: string;
 }) {
   const { t } = useTranslation();
   const previewNoteId = useId();
-  const maskedContent = useMemo(() => maskJsonPreviewContent(jsonContent), [jsonContent]);
+  const maskedContent = useMemo(
+    () => (maskPreviewContent ? maskPreviewContent(jsonContent) : maskJsonPreviewContent(jsonContent)),
+    [jsonContent, maskPreviewContent],
+  );
   const previewContent = hidden ? maskedContent : jsonContent;
   const previewTruncated = previewContent.length > MAX_PREVIEW_LENGTH;
   // Avoid leaving half of a surrogate pair at the end of the preview.
@@ -113,6 +119,7 @@ export function ExportJsonModal(props: ExportJsonModalProps) {
     active = true,
     title,
     jsonContent,
+    maskPreviewContent,
     customContent,
     errorMessage,
     errorScrollKey,
@@ -162,21 +169,25 @@ export function ExportJsonModal(props: ExportJsonModalProps) {
           ) : (
             <>
               <div className="export-json-actions">
-                <button className="btn btn-secondary btn-sm" onClick={onToggleHidden}>
+                <button className="btn btn-secondary btn-sm" onClick={onToggleHidden} disabled={!jsonContent}>
                   {hidden ? <Eye size={14} /> : <EyeOff size={14} />}
                   {hidden ? t('common.preview', '预览') : t('common.close', '关闭')}
                 </button>
-                <button className="btn btn-secondary btn-sm" onClick={onCopyJson}>
+                <button className="btn btn-secondary btn-sm" onClick={onCopyJson} disabled={!jsonContent}>
                   {copied ? <Check size={14} /> : <Copy size={14} />}
                   {copied ? t('common.success', '成功') : t('common.copy', '复制')}
                 </button>
-                <button className="btn btn-primary btn-sm" onClick={onSaveJson} disabled={saving}>
+                <button className="btn btn-primary btn-sm" onClick={onSaveJson} disabled={saving || !jsonContent}>
                   <Download size={14} />
                   {saving ? t('common.loading', '加载中...') : t('settings.about.download', 'Download')}
                 </button>
               </div>
 
-              <ExportJsonPreview jsonContent={jsonContent} hidden={hidden} />
+              <ExportJsonPreview
+                jsonContent={jsonContent}
+                hidden={hidden}
+                maskPreviewContent={maskPreviewContent}
+              />
 
               {savedPath && (
                 <div className="export-json-path-box">

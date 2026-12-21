@@ -259,7 +259,7 @@ pub async fn cli_accounts_launch(
     .await
 }
 
-fn opencode_uses_service(binary: &std::path::Path) -> Result<bool, String> {
+pub(crate) fn opencode_uses_service(binary: &std::path::Path) -> Result<bool, String> {
     let mut command = std::process::Command::new(binary);
     command.arg("--version");
     #[cfg(windows)]

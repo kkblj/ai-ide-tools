@@ -16,6 +16,7 @@ import * as workbuddyService from './workbuddyService';
 import * as workbuddyAiService from './workbuddyAiService';
 import * as minimaxCodeService from './minimaxCodeService';
 import * as deepseekService from './deepseekService';
+import * as doubaoService from './doubaoService';
 import * as zedService from './zedService';
 import type { ClaudeAccount } from '../types/claude';
 
@@ -155,6 +156,11 @@ const PLATFORM_ADAPTERS: Partial<Record<PlatformId, TransferAdapter>> = {
     listAccounts: deepseekService.listDeepSeekAccounts,
     exportAccounts: deepseekService.exportDeepSeekAccounts,
     importFromJson: deepseekService.importDeepSeekFromJson,
+  },
+  doubao: {
+    listAccounts: doubaoService.listDoubaoAccounts,
+    exportAccounts: doubaoService.exportDoubaoAccounts,
+    importFromJson: doubaoService.importDoubaoFromJson,
   },
 };
 

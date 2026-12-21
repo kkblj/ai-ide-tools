@@ -38,6 +38,7 @@ const CODEX_WINDOWS_APP_DATA_DIR_NAME: &str = "codex-app-data";
 const CODEX_MACOS_APP_DATA_DIR_NAME: &str = "codex-app-data";
 #[cfg(target_os = "linux")]
 const CODEX_LINUX_APP_DATA_DIR_NAME: &str = "codex-app-data";
+const CODEX_DEFAULT_ACCOUNT_APP_DATA_DIR_NAME: &str = "codex-default-app-data";
 #[cfg(target_os = "windows")]
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
 
@@ -416,6 +417,126 @@ pub fn get_instance_defaults() -> Result<InstanceDefaults, String> {
 fn normalize_windows_codex_home_for_hash(path: &Path) -> String {
     let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     resolved.to_string_lossy().replace('/', "\\").to_lowercase()
+}
+
+pub fn get_default_account_app_user_data_root_dir() -> Result<PathBuf, String> {
+    let root = get_default_instances_root_dir()?
+        .parent()
+        .ok_or("无法获取 Codex 实例根目录")?
+        .join(CODEX_DEFAULT_ACCOUNT_APP_DATA_DIR_NAME);
+    Ok(root)
+}
+
+/// 将默认实例绑定值归一为隔离 Electron `user-data-dir` 的账号键；
+/// `__api_service__` 与空值不拆分目录，API Key 若绑定了 OAuth 账号则复用该 OAuth 账号键。
+pub fn resolve_default_account_profile_key(bind_account_id: Option<&str>) -> Option<String> {
+    let raw = bind_account_id
+        .map(str::trim)
+        .filter(|value| !value.is_empty())?;
+    if is_api_service_bind_account_id(raw) {
+        return None;
+    }
+    let normalized =
+        parse_provider_gateway_bind_account_id(raw).unwrap_or_else(|| raw.to_string());
+    if let Some(account) = super::codex_account::load_account(&normalized) {
+        if account.is_api_key_auth() {
+            if let Some(bound_oauth) = account
+                .bound_oauth_account_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            {
+                return Some(bound_oauth.to_string());
+            }
+        }
+    }
+    Some(normalized)
+}
+
+pub fn get_default_account_app_user_data_dir(account_id: &str) -> Result<PathBuf, String> {
+    let trimmed = account_id.trim();
+    if trimmed.is_empty() || is_api_service_bind_account_id(trimmed) {
+        return Err("无法为空账号或 API 服务生成默认实例隔离目录".to_string());
+    }
+    let root = get_default_account_app_user_data_root_dir()?;
+    let digest = format!("{:x}", md5::compute(trimmed.as_bytes()));
+    Ok(root.join(digest))
+}
+
+pub(crate) fn is_path_direct_child_of_root(path: &Path, root: &Path) -> bool {
+    let normalize = |value: &Path| -> String {
+        let raw = value.to_string_lossy().replace('/', "\\");
+        let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+        let trimmed = stripped.trim_end_matches('\\');
+        if cfg!(target_os = "windows") {
+            trimmed.to_lowercase()
+        } else {
+            trimmed.to_string()
+        }
+    };
+    let root_norm = normalize(root);
+    let path_norm = normalize(path);
+    if root_norm.is_empty() || path_norm.len() <= root_norm.len() {
+        return false;
+    }
+    path_norm
+        .strip_prefix(&root_norm)
+        .and_then(|rest| rest.strip_prefix('\\'))
+        .is_some_and(|child| {
+            !child.is_empty() && child != "." && child != ".." && !child.contains('\\')
+        })
+}
+
+pub fn is_default_account_app_user_data_dir(path: &Path) -> bool {
+    get_default_account_app_user_data_root_dir()
+        .map(|root| is_path_direct_child_of_root(path, &root))
+        .unwrap_or(false)
+}
+
+fn is_lowercase_md5_hex(value: &str) -> bool {
+    value.len() == 32
+        && value
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+pub fn delete_default_account_app_user_data_dir(account_id: &str) -> Result<(), String> {
+    let root = get_default_account_app_user_data_root_dir()?;
+    let dir = get_default_account_app_user_data_dir(account_id)?;
+    if !is_path_direct_child_of_root(&dir, &root) {
+        return Err(format!(
+            "拒绝删除非默认实例账号隔离根目录直接子目录: {}",
+            dir.display()
+        ));
+    }
+    let Some(dir_name) = dir.file_name().and_then(|name| name.to_str()) else {
+        return Err(format!("无效的默认实例账号隔离目录名: {}", dir.display()));
+    };
+    if !is_lowercase_md5_hex(dir_name) {
+        return Err(format!("拒绝删除非 MD5 命名的账号隔离目录: {}", dir.display()));
+    }
+    let metadata = match fs::symlink_metadata(&dir) {
+        Ok(metadata) => metadata,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => {
+            return Err(format!(
+                "读取默认实例账号隔离目录元数据失败 ({}): {}",
+                dir.display(),
+                err
+            ));
+        }
+    };
+    if metadata.file_type().is_symlink() {
+        return Err(format!("拒绝删除符号链接目录: {}", dir.display()));
+    }
+    if modules::instance_storage_cleanup::path_has_link_ancestor(&dir)? {
+        return Err(format!("拒绝删除包含链接祖先的账号隔离目录: {}", dir.display()));
+    }
+    if !metadata.is_dir() {
+        return Err(format!("默认实例账号隔离路径不是目录: {}", dir.display()));
+    }
+    trash::delete(&dir)
+        .map_err(|err| format!("删除默认实例账号隔离目录失败 ({}): {}", dir.display(), err))
 }
 
 #[cfg(target_os = "windows")]

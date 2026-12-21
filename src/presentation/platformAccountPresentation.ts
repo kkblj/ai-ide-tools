@@ -33,6 +33,12 @@ import {
   getDeepSeekStatusTone,
   isDeepSeekApiKeyAccount,
 } from "../types/deepseek";
+import type { DoubaoAccount } from "../types/doubao";
+import {
+  getDoubaoAccountDisplayName,
+  getDoubaoStatusTone,
+  isDoubaoAccountLoggedIn,
+} from "../types/doubao";
 import { getMiniMaxCodeQuotaGroups } from "../utils/minimaxCode/parser";
 import type { ZedAccount } from "../types/zed";
 import type { ZcodeAccount } from "../types/zcode";
@@ -1644,6 +1650,39 @@ export function buildDeepSeekAccountPresentation(
     planLabel,
     planClass: isDeepSeekApiKeyAccount(account) ? "pro" : "free",
     quotaItems,
+  };
+}
+
+export function buildDoubaoAccountPresentation(
+  account: DoubaoAccount,
+  t: Translate,
+): UnifiedAccountPresentation {
+  const tone = getDoubaoStatusTone(account);
+  const loggedIn = isDoubaoAccountLoggedIn(account);
+  const statusLabel =
+    tone === "normal"
+      ? t("doubao.status.loggedIn", "已登录")
+      : tone === "expired"
+        ? t("doubao.status.expired", "登录已失效")
+        : t("doubao.status.pending", "待登录");
+
+  return {
+    id: account.id,
+    displayName: getDoubaoAccountDisplayName(account),
+    planLabel: statusLabel,
+    planClass: loggedIn ? "pro" : "free",
+    quotaItems: [
+      {
+        key: "session",
+        label: t("doubao.card.cookies", "已保存 Cookie"),
+        percentage: loggedIn ? 100 : 0,
+        progressPercent: loggedIn ? 100 : 0,
+        quotaClass: tone === "normal" ? "high" : tone === "expired" ? "low" : "medium",
+        valueText: loggedIn ? `${account.cookie_count ?? 1}` : "—",
+        resetText: "",
+        showProgress: false,
+      },
+    ],
   };
 }
 

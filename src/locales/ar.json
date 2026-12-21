@@ -901,7 +901,8 @@
     "openrouter": "OpenRouter",
     "opencode": "OpenCode",
     "usageStats": "إحصاءات الاستخدام",
-    "deepseek": "DeepSeek"
+    "deepseek": "DeepSeek",
+    "doubao": "Doubao"
   },
   "sponsors": {
     "pageTitle": "الرعاة",
@@ -2019,6 +2020,7 @@
       "description": "تغيير خلفية التطبيق فقط. تبقى بطاقات الحسابات وعناصر التحكم بمظهرها الحالي.",
       "presets": "خلفيات جاهزة",
       "default": "الافتراضية",
+      "plain": "لون موحد",
       "mist": "ضباب",
       "forest": "غابة",
       "dusk": "غسق",
@@ -2149,7 +2151,8 @@
     "filter": {
       "all": "الكل ({{count}})",
       "pro": "محترف ({{count}})",
-      "ultra": "الترا ({{count}})"
+      "ultra": "الترا ({{count}})",
+      "abnormal": "أعطال"
     },
     "filters": {
       "all": "الكل"
@@ -2256,8 +2259,11 @@
     "defaultGroup": "مجموعة افتراضية",
     "actions": {
       "viewDetails": "عرض التفاصيل",
+      "detailsShort": "التفاصيل",
+      "moreShort": "المزيد",
       "viewError": "عرض الخطأ",
       "switch": "تبديل الحساب",
+      "switchShort": "تبديل",
       "switchTo": "التبديل إلى هذا الحساب",
       "delete": "حذف",
       "deleteSelected": "حذف المحدد",
@@ -2401,6 +2407,14 @@
     "exportError": "فشل التصدير: {{error}}",
     "exportModal": {
       "title": "تصدير JSON"
+    },
+    "exportFormat": {
+      "label": "تنسيق التصدير",
+      "json": "تنسيق JSON",
+      "rt": "رموز RT (.txt)",
+      "rtSummary": "إجمالي {{count}} من رموز RT (واحد في كل سطر)، جاهز للنسخ أو الحفظ كملف .txt.",
+      "rtSummaryWithSkipped": "تم استخراج {{count}} من رموز RT (واحد في كل سطر، .txt)؛ وتم تخطي {{skipped}} حساب بدون Refresh Token.",
+      "rtEmpty": "لا يحتوي أي من الحسابات المحددة على Refresh Token صالح (مثل الحسابات بانتظار التفويض)، لذا تعذّر إنشاء تصدير RT."
     },
     "importJsonFailed": "فشل استيراد JSON: {{error}}",
     "importJsonHint": "استورد ملف JSON الخاص بـ Qoder المُصدَّر من هذه الأداة.",
@@ -10365,6 +10379,117 @@
       "fromFileDesc": "اختر نسخة احتياطية DeepSeek JSON أو ملف JSON يحتوي على api_key / token",
       "emptyJson": "يرجى لصق محتوى JSON",
       "importingJson": "جارٍ استيراد حسابات DeepSeek من JSON..."
+    }
+  },
+  "doubao": {
+    "addAccount": "إضافة حساب Doubao",
+    "quickLogin": "تسجيل دخول بنافذة جديدة",
+    "quickLoginTooltip": "إنشاء ملف تعريف معزول وفتح نافذة تسجيل دخول Doubao فورًا",
+    "syncAllTooltip": "مزامنة حالة تسجيل الدخول لنوافذ Doubao النشطة",
+    "search": "ابحث عن اسم حساب Doubao أو UID أو الملاحظات أو الوسوم...",
+    "flowNotice": {
+      "title": "دليل تسجيل الدخول المتعدد المعزول لـ Doubao (انقر للتوسيع/الطي)",
+      "desc": "يحصل كل حساب Doubao على بيئة متصفح معزولة فعليًا (ملفات تعريف ارتباط وتخزين منفصلان) لتشغيل عدة حسابات معًا دون تعارض.",
+      "entryLabel": "الرابط الافتراضي:"
+    },
+    "sessions": {
+      "runningCount": "يوجد حاليًا {{count}} نافذة Doubao معزولة قيد التشغيل",
+      "closeAll": "إغلاق جميع النوافذ"
+    },
+    "filter": {
+      "label": "تصفية الحالة",
+      "all": "كل الحسابات",
+      "loggedIn": "تم تسجيل الدخول",
+      "pending": "بانتظار الدخول",
+      "running": "النافذة قيد التشغيل",
+      "allTags": "كل الوسوم"
+    },
+    "sort": {
+      "label": "الفرز",
+      "createdAt": "وقت الإنشاء",
+      "lastLoginAt": "آخر تسجيل دخول"
+    },
+    "status": {
+      "loggedIn": "مسجل الدخول",
+      "pending": "بانتظار الدخول",
+      "expired": "انتهت الجلسة",
+      "running": "قيد التشغيل"
+    },
+    "card": {
+      "sessionLabel": "رمز الجلسة",
+      "notLoggedIn": "لم يتم تسجيل الدخول بعد",
+      "cookies": "ملفات Cookie المحفوظة",
+      "lastLogin": "آخر دخول"
+    },
+    "table": {
+      "account": "الحساب",
+      "status": "حالة الدخول",
+      "session": "رمز الجلسة",
+      "lastLogin": "آخر دخول"
+    },
+    "actions": {
+      "focusWindow": "إظهار النافذة",
+      "openChat": "فتح Doubao",
+      "loginWindow": "تسجيل دخول Doubao",
+      "syncSession": "مزامنة حالة الجلسة",
+      "closeWindow": "إغلاق النافذة",
+      "editProfile": "إعادة تسمية / ملاحظة",
+      "resetSession": "مسح الجلسة المعزولة"
+    },
+    "empty": {
+      "title": "لا توجد حسابات Doubao بعد",
+      "filtered": "لا توجد حسابات مطابقة للتصفية الحالية",
+      "desc": "أنشئ بيئة متصفح معزولة لكل حساب Doubao لتسجيل الدخول بعدة حسابات معًا دون تعارض، أو استورد Cookie / SessionID.",
+      "quickLoginBtn": "فتح نافذة تسجيل دخول Doubao معزولة"
+    },
+    "tabs": {
+      "webview": "تسجيل بنافذة معزولة",
+      "cookie": "استيراد Cookie / SessionID",
+      "import": "استيراد JSON"
+    },
+    "add": {
+      "webviewDesc": "ينشئ ملف متصفح معزولًا ويفتح Doubao مباشرة. أكمل تسجيل الدخول داخل النافذة لتتم مزامنة الحالة تلقائيًا.",
+      "labelField": "اسم الحساب (اختياري)",
+      "labelPlaceholder": "مثال: أساسي / عمل",
+      "noteField": "ملاحظة (اختياري)",
+      "notePlaceholder": "اكتب الغرض أو التفاصيل",
+      "openLoginBtn": "إنشاء وفتح نافذة Doubao",
+      "creatingWindow": "جارٍ إنشاء الحساب المعزول وفتح النافذة..."
+    },
+    "cookie": {
+      "desc": "الصق ملفات Cookie الخاصة بـ Doubao (تحتوي على sessionid) أو مصفوفة JSON أو sessionid واحد في كل سطر.",
+      "inputLabel": "إدخال Cookie / SessionID",
+      "detectedCount": "تم التعرف على {{count}} بيانات اعتماد",
+      "detectedEmpty": "بانتظار sessionid...",
+      "placeholder": "الصق sessionid=xxxx; uid_tt=xxxx (واحد لكل سطر) أو JSON",
+      "invalid": "لم يتم العثور على sessionid أو Cookie صالح لـ Doubao.",
+      "importing": "جارٍ استيراد {{count}} حساب Doubao...",
+      "success": "تم استيراد {{count}} حساب Doubao بنجاح",
+      "partial": "اكتمل الاستيراد: نجح {{success}}، فشل {{fail}}",
+      "importBtn": "استيراد الحساب",
+      "batchImportBtn": "استيراد جماعي ({{count}})"
+    },
+    "import": {
+      "desc": "استعادة عدة حسابات Doubao من نسخة احتياطية JSON مُصدَّرة من هذا التطبيق.",
+      "placeholder": "الصق مصفوفة JSON لحسابات Doubao..."
+    },
+    "edit": {
+      "title": "تعديل حساب Doubao",
+      "label": "اسم الحساب",
+      "nickname": "الكنية / رقم الهاتف (اختياري)",
+      "note": "ملاحظة"
+    },
+    "reset": {
+      "title": "مسح الجلسة المعزولة",
+      "confirm": "مسح ملفات Cookie والذاكرة المؤقتة المعزولة للحساب «{{name}}»؟ ستبقى بطاقة الحساب محفوظة."
+    },
+    "messages": {
+      "openFailed": "تعذر فتح نافذة Doubao المعزولة: {{error}}",
+      "windowOpened": "تم فتح نافذة دخول معزولة للحساب «{{name}}».",
+      "syncLoggedIn": "تم اكتشاف تسجيل دخول نشط للحساب «{{name}}» (حُفظت ملفات Cookie مشفرة).",
+      "syncPending": "لم يُكتشف تسجيل دخول نشط للحساب «{{name}}» بعد. يُرجى تسجيل الدخول داخل النافذة المفتوحة أولًا.",
+      "syncedAll": "تمت مزامنة حالة {{count}} نافذة Doubao نشطة.",
+      "sessionReset": "تم مسح ذاكرة الجلسة المعزولة للحساب «{{name}}»."
     }
   }
 }

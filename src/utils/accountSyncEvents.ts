@@ -51,6 +51,7 @@ const PROVIDER_PAGE_PLATFORM_MAP: Record<string, PlatformId> = {
   workbuddy_ai: 'workbuddy_ai',
   minimaxcode: 'minimaxcode',
   deepseek: 'deepseek',
+  doubao: 'doubao',
   gemini: 'gemini',
   opencode: 'opencode',
   openclaw: 'openclaw',

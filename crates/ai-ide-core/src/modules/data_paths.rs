@@ -343,6 +343,16 @@ fn ensure_compatibility_link_with(
     if same_directory(alias, legacy) {
         return Ok(());
     }
+    if matches!(&result, Err(err) if err.kind() == io::ErrorKind::AlreadyExists) {
+        // On Windows, junction::create creates the directory before attaching its
+        // reparse point; wait briefly for a racing peer to finish linking.
+        for _ in 0..10 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            if same_directory(alias, legacy) {
+                return Ok(());
+            }
+        }
+    }
     Err(format!(
         "创建数据目录兼容链接失败 ({}): {}",
         alias.display(),

@@ -4,6 +4,17 @@ import { openPath } from '@tauri-apps/plugin-opener';
 import { invoke } from '@tauri-apps/api/core';
 import { presentWindowsOperationError } from '../utils/windowsOperationDialog';
 
+export interface ExportFileOptions {
+  fileNameSuffix?: string;
+  extension?: string;
+  filterName?: string;
+}
+
+export interface SaveExportFileOptions {
+  filterName?: string;
+  extensions?: string[];
+}
+
 interface UseExportJsonModalOptions {
   exportFilePrefix: string;
   exportJsonByIds: (ids: string[]) => Promise<string>;
@@ -29,8 +40,12 @@ interface UseExportJsonModalReturn {
   openSavedDirectory: () => Promise<void>;
   copySavedPath: () => Promise<void>;
   resolveDefaultExportPath: (fileName: string) => Promise<string>;
-  saveJsonFile: (json: string, defaultFileName: string) => Promise<string | null>;
-  replaceJsonContent: (json: string) => void;
+  saveJsonFile: (
+    json: string,
+    defaultFileName: string,
+    fileOptions?: SaveExportFileOptions,
+  ) => Promise<string | null>;
+  replaceJsonContent: (json: string, fileOptions?: ExportFileOptions) => void;
 }
 
 const JSON_EXTENSION_REGEX = /\.json$/i;
@@ -46,9 +61,19 @@ function sanitizeFileBaseName(input: string | undefined, fallback: string): stri
   return normalized || fallback;
 }
 
-function buildExportFileName(baseName: string): string {
-  const date = new Date().toISOString().slice(0, 10);
-  return `${baseName}_${date}.json`;
+function normalizeFileExtension(extension: string | undefined): string {
+  const normalized = (extension || 'json').trim().replace(/^\.+/, '');
+  return normalized || 'json';
+}
+
+function buildExportFileName(
+  baseName: string,
+  date: string = new Date().toISOString().slice(0, 10),
+  fileOptions?: ExportFileOptions,
+): string {
+  const suffix = fileOptions?.fileNameSuffix ?? '';
+  const extension = normalizeFileExtension(fileOptions?.extension);
+  return `${baseName}${suffix}_${date}.${extension}`;
 }
 
 function getDirectoryPath(filePath: string): string {
@@ -71,7 +96,13 @@ export function useExportJsonModal(options: UseExportJsonModalOptions): UseExpor
   const [savedPath, setSavedPath] = useState<string | null>(null);
   const [downloadsDir, setDownloadsDir] = useState<string | null>(null);
   const [pathCopied, setPathCopied] = useState(false);
-  const [defaultFileName, setDefaultFileName] = useState(() => buildExportFileName(exportFilePrefix));
+  const [fileBaseName, setFileBaseName] = useState(() => exportFilePrefix);
+  const [exportDate, setExportDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [fileOptions, setFileOptions] = useState<ExportFileOptions>({});
+  const defaultFileName = useMemo(
+    () => buildExportFileName(fileBaseName, exportDate, fileOptions),
+    [exportDate, fileBaseName, fileOptions],
+  );
 
   const resolveDefaultExportPath = useCallback(async (fileName: string) => {
     const userAgent = navigator.userAgent.toLowerCase();
@@ -101,11 +132,13 @@ export function useExportJsonModal(options: UseExportJsonModalOptions): UseExpor
   }, []);
 
   const saveJsonFile = useCallback(
-    async (json: string, fileName: string) => {
+    async (json: string, fileName: string, saveOptions?: SaveExportFileOptions) => {
       const defaultPath = await resolveDefaultExportPath(fileName);
+      const filterName = saveOptions?.filterName || 'JSON';
+      const extensions = saveOptions?.extensions?.length ? saveOptions.extensions : ['json'];
       const filePath = await save({
         defaultPath,
-        filters: [{ name: 'JSON', extensions: ['json'] }],
+        filters: [{ name: filterName, extensions }],
       });
       if (!filePath) return null;
       const writeFile = async () => {
@@ -145,7 +178,9 @@ export function useExportJsonModal(options: UseExportJsonModalOptions): UseExpor
         }
         const json = await exportJsonByIds(ids);
         const safeBaseName = sanitizeFileBaseName(fileNameBase, exportFilePrefix);
-        setDefaultFileName(buildExportFileName(safeBaseName));
+        setFileBaseName(safeBaseName);
+        setExportDate(new Date().toISOString().slice(0, 10));
+        setFileOptions({});
         setJsonContent(json);
         setHidden(true);
         setCopied(false);
@@ -167,8 +202,11 @@ export function useExportJsonModal(options: UseExportJsonModalOptions): UseExpor
     setCopied(false);
   }, []);
 
-  const replaceJsonContent = useCallback((json: string) => {
+  const replaceJsonContent = useCallback((json: string, nextFileOptions?: ExportFileOptions) => {
     setJsonContent(json);
+    if (nextFileOptions !== undefined) {
+      setFileOptions(nextFileOptions);
+    }
     setCopied(false);
     setSavedPath(null);
     setPathCopied(false);
@@ -193,7 +231,11 @@ export function useExportJsonModal(options: UseExportJsonModalOptions): UseExpor
     if (!jsonContent || saving) return;
     setSaving(true);
     try {
-      const filePath = await saveJsonFile(jsonContent, defaultFileName);
+      const extension = normalizeFileExtension(fileOptions.extension);
+      const filePath = await saveJsonFile(jsonContent, defaultFileName, {
+        filterName: fileOptions.filterName || 'JSON',
+        extensions: [extension],
+      });
       if (filePath) {
         setSavedPath(filePath);
         setPathCopied(false);
@@ -203,7 +245,7 @@ export function useExportJsonModal(options: UseExportJsonModalOptions): UseExpor
     } finally {
       setSaving(false);
     }
-  }, [defaultFileName, jsonContent, onError, saveJsonFile, saving]);
+  }, [defaultFileName, fileOptions.extension, fileOptions.filterName, jsonContent, onError, saveJsonFile, saving]);
 
   const savedDirectory = useMemo(() => {
     if (!savedPath) return null;

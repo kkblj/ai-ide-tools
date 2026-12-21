@@ -2639,14 +2639,16 @@ async fn codex_start_instance_internal(
         let launch_args = injection_plan.args.clone();
         let prepared_home = default_dir.clone();
         let verify_proxy = launch_proxy.clone();
+        let launch_account_id = default_bind_account_id.clone();
         // Package registration, activation and PID confirmation can wait on
         // Windows services. Keep that synchronous work off the async runtime.
         let pid = tauri::async_runtime::spawn_blocking(move || {
-            modules::process::start_codex_default_prepared_with_egress(
+            modules::process::start_codex_default_prepared_with_egress_for_account(
                 &launch_args,
                 &prepared_home,
                 skip_default_bind_account_injection,
                 &launch_proxy,
+                launch_account_id.as_deref(),
             )
         })
         .await

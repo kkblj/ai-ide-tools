@@ -901,7 +901,8 @@
     "openrouter": "OpenRouter",
     "opencode": "OpenCode",
     "usageStats": "Statistik Pemakaian",
-    "deepseek": "DeepSeek"
+    "deepseek": "DeepSeek",
+    "doubao": "Doubao"
   },
   "sponsors": {
     "pageTitle": "Sponsor",
@@ -2019,6 +2020,7 @@
       "description": "Hanya mengubah latar aplikasi. Kartu akun dan kontrol tetap seperti semula.",
       "presets": "Pilihan latar",
       "default": "Bawaan",
+      "plain": "Polos",
       "mist": "Kabut",
       "forest": "Hutan",
       "dusk": "Senja",
@@ -2149,7 +2151,8 @@
     "filter": {
       "all": "Semua ({{count}})",
       "pro": "PRO ({{count}})​",
-      "ultra": "ULTRA ({{count}})​"
+      "ultra": "ULTRA ({{count}})​",
+      "abnormal": "Bermasalah"
     },
     "filters": {
       "all": "Semua"
@@ -2256,8 +2259,11 @@
     "defaultGroup": "Grup Bawaan",
     "actions": {
       "viewDetails": "Lihat detail",
+      "detailsShort": "Rincian",
+      "moreShort": "Lainnya",
       "viewError": "Lihat kesalahan",
       "switch": "Ganti akun",
+      "switchShort": "Ganti",
       "switchTo": "Ganti ke akun ini",
       "delete": "Hapus",
       "deleteSelected": "Hapus yang Dipilih",
@@ -2401,6 +2407,14 @@
     "exportError": "Ekspor gagal: {{error}}",
     "exportModal": {
       "title": "Ekspor JSON"
+    },
+    "exportFormat": {
+      "label": "Format ekspor",
+      "json": "Format JSON",
+      "rt": "Token RT (.txt)",
+      "rtSummary": "Total {{count}} RT (satu per baris), siap disalin atau disimpan sebagai file .txt.",
+      "rtSummaryWithSkipped": "{{count}} RT diekstrak (satu per baris, .txt); melewati {{skipped}} akun tanpa Refresh Token.",
+      "rtEmpty": "Tidak ada akun terpilih yang memiliki Refresh Token valid (mis. akun menunggu otorisasi), sehingga ekspor RT tidak dapat dibuat."
     },
     "importJsonFailed": "Import JSON gagal: {{error}}",
     "importJsonHint": "Impor file Qoder JSON yang diekspor dari alat ini.",
@@ -10365,6 +10379,117 @@
       "fromFileDesc": "Pilih cadangan JSON DeepSeek atau file JSON berisi api_key / token",
       "emptyJson": "Tempel konten JSON akun",
       "importingJson": "Mengimpor akun JSON DeepSeek..."
+    }
+  },
+  "doubao": {
+    "addAccount": "Tambah Akun Doubao",
+    "quickLogin": "Login Jendela Baru",
+    "quickLoginTooltip": "Buat profil terisolasi dan langsung buka jendela login Doubao",
+    "syncAllTooltip": "Sinkronkan status login jendela Doubao yang aktif",
+    "search": "Cari nama akun Doubao, UID, catatan, atau tag...",
+    "flowNotice": {
+      "title": "Panduan Login Multi-Akun Terisolasi Doubao (klik untuk buka/tutup)",
+      "desc": "Setiap akun Doubao mendapat profil peramban terisolasi secara fisik (cookie & penyimpanan terpisah) sehingga banyak akun bisa aktif bersamaan tanpa bentrok sesi.",
+      "entryLabel": "URL Bawaan:"
+    },
+    "sessions": {
+      "runningCount": "{{count}} jendela Doubao terisolasi sedang berjalan",
+      "closeAll": "Tutup Semua Jendela"
+    },
+    "filter": {
+      "label": "Filter status",
+      "all": "Semua Akun",
+      "loggedIn": "Sudah Login",
+      "pending": "Menunggu Login",
+      "running": "Jendela Aktif",
+      "allTags": "Semua Tag"
+    },
+    "sort": {
+      "label": "Urutkan",
+      "createdAt": "Waktu Dibuat",
+      "lastLoginAt": "Login Terakhir"
+    },
+    "status": {
+      "loggedIn": "Sudah Login",
+      "pending": "Menunggu",
+      "expired": "Sesi Kedaluwarsa",
+      "running": "Aktif"
+    },
+    "card": {
+      "sessionLabel": "Token Sesi",
+      "notLoggedIn": "Belum login",
+      "cookies": "Cookie Tersimpan",
+      "lastLogin": "Login Terakhir"
+    },
+    "table": {
+      "account": "Akun",
+      "status": "Status Login",
+      "session": "Token Sesi",
+      "lastLogin": "Login Terakhir"
+    },
+    "actions": {
+      "focusWindow": "Fokus Jendela",
+      "openChat": "Buka Doubao",
+      "loginWindow": "Login Doubao",
+      "syncSession": "Sinkronkan Sesi",
+      "closeWindow": "Tutup Jendela",
+      "editProfile": "Ubah Nama / Catatan",
+      "resetSession": "Hapus Sesi Terisolasi"
+    },
+    "empty": {
+      "title": "Belum Ada Akun Doubao",
+      "filtered": "Tidak ada akun yang cocok dengan filter",
+      "desc": "Buat lingkungan login terisolasi untuk tiap akun Doubao agar bisa memakai banyak akun bersamaan tanpa bentrok cookie, atau impor Cookie / SessionID.",
+      "quickLoginBtn": "Buka Jendela Login Doubao Terisolasi"
+    },
+    "tabs": {
+      "webview": "Login Jendela Terisolasi",
+      "cookie": "Impor Cookie / SessionID",
+      "import": "Impor JSON"
+    },
+    "add": {
+      "webviewDesc": "Membuat profil peramban terisolasi dan langsung membuka Doubao. Selesaikan login di jendela dan status akan otomatis tersinkron.",
+      "labelField": "Nama Akun (Opsional)",
+      "labelPlaceholder": "mis. Utama / Kerja",
+      "noteField": "Catatan (Opsional)",
+      "notePlaceholder": "Catat kegunaan akun",
+      "openLoginBtn": "Buat & Buka Jendela Login Doubao",
+      "creatingWindow": "Membuat akun terisolasi dan membuka jendela..."
+    },
+    "cookie": {
+      "desc": "Tempel cookie Doubao (berisi sessionid), array JSON cookie, atau satu sessionid per baris untuk impor massal.",
+      "inputLabel": "Input Cookie / SessionID",
+      "detectedCount": "{{count}} kredensial terdeteksi",
+      "detectedEmpty": "Menunggu sessionid...",
+      "placeholder": "Tempel sessionid=xxxx; uid_tt=xxxx (satu per baris) atau array JSON cookie",
+      "invalid": "Tidak ada sessionid atau Cookie Doubao yang valid.",
+      "importing": "Mengimpor {{count}} akun Doubao...",
+      "success": "Berhasil mengimpor {{count}} akun Doubao",
+      "partial": "Impor selesai: {{success}} berhasil, {{fail}} gagal",
+      "importBtn": "Impor Akun",
+      "batchImportBtn": "Impor Massal ({{count}})"
+    },
+    "import": {
+      "desc": "Pulihkan beberapa akun Doubao dari cadangan JSON yang diekspor aplikasi ini.",
+      "placeholder": "Tempel array JSON akun Doubao..."
+    },
+    "edit": {
+      "title": "Edit Akun Doubao",
+      "label": "Nama Akun",
+      "nickname": "Nama Panggilan / HP (Opsional)",
+      "note": "Catatan"
+    },
+    "reset": {
+      "title": "Hapus Sesi Terisolasi",
+      "confirm": "Hapus cookie dan cache terisolasi untuk \"{{name}}\"? Kartu akun tetap dipertahankan."
+    },
+    "messages": {
+      "openFailed": "Gagal membuka jendela Doubao terisolasi: {{error}}",
+      "windowOpened": "Jendela login terisolasi dibuka untuk \"{{name}}\".",
+      "syncLoggedIn": "Login aktif terdeteksi untuk \"{{name}}\" (cookie disimpan terenkripsi).",
+      "syncPending": "Belum ada sesi login terdeteksi untuk \"{{name}}\". Silakan login di jendela terlebih dahulu.",
+      "syncedAll": "Status {{count}} jendela Doubao aktif telah disinkronkan.",
+      "sessionReset": "Cache sesi terisolasi untuk \"{{name}}\" telah dibersihkan."
     }
   }
 }

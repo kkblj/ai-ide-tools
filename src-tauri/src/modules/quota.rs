@@ -8,29 +8,39 @@ use std::fs;
 use std::path::PathBuf;
 
 const CLOUD_CODE_DAILY_BASE_URL: &str = "https://daily-cloudcode-pa.googleapis.com";
+const CLOUD_CODE_DAILY_SANDBOX_BASE_URL: &str =
+    "https://daily-cloudcode-pa.sandbox.googleapis.com";
 const CLOUD_CODE_PROD_BASE_URL: &str = "https://cloudcode-pa.googleapis.com";
 const CLOUD_CODE_AUTOPUSH_SANDBOX_BASE_URL: &str =
     "https://autopush-cloudcode-pa.sandbox.googleapis.com";
+const CONSUMER_CLOUD_CODE_PROJECT_ID: &str = "aicode-consumers";
 const LOAD_CODE_ASSIST_PATH: &str = "v1internal:loadCodeAssist";
 const ONBOARD_USER_PATH: &str = "v1internal:onboardUser";
 const FETCH_AVAILABLE_MODELS_PATH: &str = "v1internal:fetchAvailableModels";
-const DEFAULT_ATTEMPTS: usize = 1;
+const RETRIEVE_USER_QUOTA_SUMMARY_PATH: &str = "v1internal:retrieveUserQuotaSummary";
+const DEFAULT_ATTEMPTS: usize = 2;
 const BACKOFF_BASE_MS: u64 = 500;
 const BACKOFF_MAX_MS: u64 = 4000;
 const ONBOARD_POLL_DELAY_MS: u64 = 500;
 const API_CACHE_DIR: &str = "cache/quota_api_v1_desktop";
-const API_CACHE_VERSION: u8 = 2;
+const API_CACHE_VERSION: u8 = 3;
 const API_CACHE_TTL_MS: i64 = 60_000;
 const DEFAULT_CLOUD_CODE_IDE_VERSION: &str = "2.25.0";
-const DEFAULT_CLOUD_CODE_CL: &str = "1003475615";
+// Official co-calibrated Antigravity Hub egress fingerprint (version + Piper CL + platform).
+const DEFAULT_CLOUD_CODE_HUB_VERSION: &str = "2.33.0";
+const DEFAULT_CLOUD_CODE_CL: &str = "1023160026";
+const DEFAULT_CLOUD_CODE_HUB_OS: &str = "windows";
+const DEFAULT_CLOUD_CODE_HUB_ARCH: &str = "amd64";
 const DEFAULT_LOAD_CODE_ASSIST_UA_OS: &str = "windows";
 const DEFAULT_LOAD_CODE_ASSIST_UA_ARCH: &str = "amd64";
 const DEFAULT_GOOGLE_API_NODEJS_CLIENT_VERSION: &str = "10.3.0";
 const DEFAULT_CLOUD_CODE_USER_AGENT: &str =
-    "antigravity/2.25.0 (aidev_client; os_type=windows; arch=amd64; cl=1003475615)";
+    "antigravity/hub/2.33.0 (aidev_client; os_type=windows; arch=amd64; cl=1023160026)";
 const DEFAULT_LOAD_CODE_ASSIST_USER_AGENT: &str =
     "antigravity/2.25.0 windows/amd64 google-api-nodejs-client/10.3.0";
 const DEFAULT_X_GOOG_API_CLIENT_NODE_VERSION: &str = "22.21.1";
+const ENDPOINT_FAILURE_COOLDOWN_SECS: u64 = 60;
+const SANDBOX_FAILURE_COOLDOWN_SECS: u64 = 300;
 
 #[derive(Debug, Clone, Default)]
 pub struct QuotaCloudCodeContext {
@@ -247,16 +257,160 @@ fn build_load_code_assist_user_agent() -> String {
 }
 
 pub(crate) fn build_cloud_code_user_agent() -> String {
-    let ide_version = official_antigravity_version_for_cloud_code();
-    let os = load_code_assist_user_agent_os();
-    let arch = load_code_assist_user_agent_arch();
-    if ide_version.trim().is_empty() || os.trim().is_empty() || arch.trim().is_empty() {
-        return DEFAULT_CLOUD_CODE_USER_AGENT.to_string();
+    // Version and Piper CL must remain co-calibrated; only override when both are supplied.
+    if let (Some(version), Some(cl)) = (
+        env_var_trimmed("ANTIGRAVITY_HUB_VERSION"),
+        env_var_trimmed("ANTIGRAVITY_HUB_CL"),
+    ) {
+        return format!(
+            "antigravity/hub/{} (aidev_client; os_type={}; arch={}; cl={})",
+            version, DEFAULT_CLOUD_CODE_HUB_OS, DEFAULT_CLOUD_CODE_HUB_ARCH, cl
+        );
     }
-    format!(
-        "antigravity/{} (aidev_client; os_type={}; arch={}; cl={})",
-        ide_version, os, arch, DEFAULT_CLOUD_CODE_CL
-    )
+    let _ = (
+        DEFAULT_CLOUD_CODE_HUB_VERSION,
+        DEFAULT_CLOUD_CODE_CL,
+        DEFAULT_CLOUD_CODE_HUB_OS,
+        DEFAULT_CLOUD_CODE_HUB_ARCH,
+    );
+    DEFAULT_CLOUD_CODE_USER_AGENT.to_string()
+}
+
+fn extract_endpoint_host(url: &str) -> &str {
+    let trimmed = url.trim();
+    let without_scheme = trimmed
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(trimmed);
+    without_scheme.split('/').next().unwrap_or(without_scheme)
+}
+
+fn is_sandbox_base_url(base_url: &str) -> bool {
+    extract_endpoint_host(base_url)
+        .to_ascii_lowercase()
+        .contains("sandbox.googleapis.com")
+}
+
+fn should_try_next_endpoint(status: reqwest::StatusCode, base_url: &str) -> bool {
+    status == reqwest::StatusCode::TOO_MANY_REQUESTS
+        || status == reqwest::StatusCode::REQUEST_TIMEOUT
+        || status.is_server_error()
+        || (status == reqwest::StatusCode::BAD_REQUEST && is_sandbox_base_url(base_url))
+}
+
+struct QuotaEndpointHealth {
+    failures: std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>,
+}
+
+impl QuotaEndpointHealth {
+    fn new() -> Self {
+        Self {
+            failures: std::sync::Mutex::new(std::collections::HashMap::new()),
+        }
+    }
+
+    fn mark_failure(&self, base_url: &str) {
+        let host = extract_endpoint_host(base_url).to_ascii_lowercase();
+        if let Ok(mut guard) = self.failures.lock() {
+            guard.insert(host, std::time::Instant::now());
+        }
+    }
+
+    fn mark_success(&self, base_url: &str) {
+        let host = extract_endpoint_host(base_url).to_ascii_lowercase();
+        if let Ok(mut guard) = self.failures.lock() {
+            guard.remove(&host);
+        }
+    }
+
+    fn is_in_cooldown(&self, base_url: &str) -> bool {
+        let host = extract_endpoint_host(base_url).to_ascii_lowercase();
+        let cooldown_secs = if is_sandbox_base_url(base_url) {
+            SANDBOX_FAILURE_COOLDOWN_SECS
+        } else {
+            ENDPOINT_FAILURE_COOLDOWN_SECS
+        };
+        let Ok(mut guard) = self.failures.lock() else {
+            return false;
+        };
+        if let Some(failed_at) = guard.get(&host).copied() {
+            if failed_at.elapsed() < std::time::Duration::from_secs(cooldown_secs) {
+                return true;
+            }
+            guard.remove(&host);
+        }
+        false
+    }
+
+    fn order_endpoints(&self, candidates: &[String]) -> Vec<String> {
+        if candidates.len() <= 1 {
+            return candidates.to_vec();
+        }
+        let mut healthy = Vec::with_capacity(candidates.len());
+        let mut degraded = Vec::new();
+        for url in candidates {
+            if self.is_in_cooldown(url) {
+                degraded.push(url.clone());
+            } else {
+                healthy.push(url.clone());
+            }
+        }
+        healthy.extend(degraded);
+        healthy
+    }
+}
+
+fn quota_endpoint_health() -> &'static QuotaEndpointHealth {
+    static HEALTH: std::sync::OnceLock<QuotaEndpointHealth> = std::sync::OnceLock::new();
+    HEALTH.get_or_init(QuotaEndpointHealth::new)
+}
+
+fn resolve_load_code_assist_base_urls(primary_base: &str) -> Vec<String> {
+    match primary_base {
+        CLOUD_CODE_DAILY_BASE_URL => vec![
+            CLOUD_CODE_DAILY_BASE_URL.to_string(),
+            CLOUD_CODE_DAILY_SANDBOX_BASE_URL.to_string(),
+            CLOUD_CODE_PROD_BASE_URL.to_string(),
+        ],
+        CLOUD_CODE_PROD_BASE_URL => vec![
+            CLOUD_CODE_PROD_BASE_URL.to_string(),
+            CLOUD_CODE_DAILY_BASE_URL.to_string(),
+        ],
+        CLOUD_CODE_AUTOPUSH_SANDBOX_BASE_URL => vec![
+            CLOUD_CODE_AUTOPUSH_SANDBOX_BASE_URL.to_string(),
+            CLOUD_CODE_DAILY_BASE_URL.to_string(),
+        ],
+        _ => vec![primary_base.to_string()],
+    }
+}
+
+fn resolve_quota_data_base_urls(primary_base: &str) -> Vec<String> {
+    // Consumer quota queries must stick to Daily -> Daily Sandbox (never Prod,
+    // which reports divergent Gemini quota pools for consumer accounts).
+    match primary_base {
+        CLOUD_CODE_DAILY_BASE_URL => vec![
+            CLOUD_CODE_DAILY_BASE_URL.to_string(),
+            CLOUD_CODE_DAILY_SANDBOX_BASE_URL.to_string(),
+        ],
+        CLOUD_CODE_PROD_BASE_URL => vec![
+            CLOUD_CODE_PROD_BASE_URL.to_string(),
+            CLOUD_CODE_DAILY_BASE_URL.to_string(),
+        ],
+        _ => vec![primary_base.to_string()],
+    }
+}
+
+fn build_quota_request_payload(
+    effective_project_id: Option<&str>,
+    is_gcp_tos: bool,
+) -> serde_json::Value {
+    if let Some(id) = valid_cloud_code_project_id(effective_project_id) {
+        json!({ "project": id })
+    } else if !is_gcp_tos {
+        json!({ "project": CONSUMER_CLOUD_CODE_PROJECT_ID })
+    } else {
+        json!({})
+    }
 }
 
 fn load_code_assist_user_agent() -> String {
@@ -915,8 +1069,11 @@ pub async fn fetch_project_metadata_with_context(
     let mut last_error: Option<String> = None;
     let mut credits: Vec<CreditInfo> = Vec::new();
     let mut resolved_is_gcp_tos: Option<bool> = None;
-    let base_url = resolve_cloud_code_base_url(ctx);
+    let primary_base_url = resolve_cloud_code_base_url(ctx);
+    let candidate_base_urls = quota_endpoint_health()
+        .order_endpoints(&resolve_load_code_assist_base_urls(&primary_base_url));
     let ua = load_code_assist_user_agent();
+    let hub_ua = build_cloud_code_user_agent();
     let x_goog_api_client = load_code_assist_x_goog_api_client();
     let preferred_project_id = ctx
         .preferred_project_id
@@ -924,273 +1081,305 @@ pub async fn fetch_project_metadata_with_context(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_string);
+    let attempts_per_endpoint = if candidate_base_urls.len() <= 1 {
+        DEFAULT_ATTEMPTS
+    } else {
+        1
+    };
 
-    for attempt in 1..=DEFAULT_ATTEMPTS {
-        crate::modules::logger::log_info(&format!(
-            "[Quota][loadCodeAssist] account={} attempt={}/{} url={}/{} user-agent=\"{}\" x-goog-api-client=\"{}\"",
-            email,
-            attempt,
-            DEFAULT_ATTEMPTS,
-            base_url,
-            LOAD_CODE_ASSIST_PATH,
-            ua,
-            x_goog_api_client
-        ));
+    for (ep_idx, base_url) in candidate_base_urls.iter().enumerate() {
+        let request_ua = if ep_idx == 0 { &ua } else { &hub_ua };
+        let has_next_endpoint = ep_idx + 1 < candidate_base_urls.len();
+        for attempt in 1..=attempts_per_endpoint {
+            crate::modules::logger::log_info(&format!(
+                "[Quota][loadCodeAssist] account={} attempt={}/{} url={}/{} user-agent=\"{}\" x-goog-api-client=\"{}\"",
+                email,
+                attempt,
+                attempts_per_endpoint,
+                base_url,
+                LOAD_CODE_ASSIST_PATH,
+                request_ua,
+                x_goog_api_client
+            ));
 
-        let response = client
-            .post(format!("{}/{}", base_url, LOAD_CODE_ASSIST_PATH))
-            .bearer_auth(access_token)
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .header(reqwest::header::USER_AGENT, &ua)
-            .header("x-goog-api-client", &x_goog_api_client)
-            .header(reqwest::header::ACCEPT, "*/*")
-            .header(reqwest::header::ACCEPT_ENCODING, "gzip, deflate, br")
-            .json(&build_load_code_assist_payload(
-                preferred_project_id.as_deref(),
-            ))
-            .send()
-            .await;
+            let response = client
+                .post(format!("{}/{}", base_url, LOAD_CODE_ASSIST_PATH))
+                .bearer_auth(access_token)
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .header(reqwest::header::USER_AGENT, request_ua)
+                .header("x-goog-api-client", &x_goog_api_client)
+                .header(reqwest::header::ACCEPT, "*/*")
+                .header(reqwest::header::ACCEPT_ENCODING, "gzip, deflate, br")
+                .json(&build_load_code_assist_payload(
+                    preferred_project_id.as_deref(),
+                ))
+                .send()
+                .await;
 
-        match response {
-            Ok(res) => {
-                let status = res.status();
-                let headers = res.headers().clone();
-                if status.is_success() {
-                    let text_result = res.text().await;
-                    match text_result {
-                        Ok(text) => {
-                            match serde_json::from_str::<LoadProjectResponse>(&text) {
-                                Ok(data) => {
-                                    let paid_tier_id =
-                                        data.paid_tier.as_ref().and_then(|tier| tier.id.clone());
-                                    let current_tier_id =
-                                        data.current_tier.as_ref().and_then(|tier| tier.id.clone());
-                                    subscription_tier =
-                                        paid_tier_id.clone().or(current_tier_id.clone());
+            match response {
+                Ok(res) => {
+                    let status = res.status();
+                    let headers = res.headers().clone();
+                    if status.is_success() {
+                        quota_endpoint_health().mark_success(base_url);
+                        let text_result = res.text().await;
+                        match text_result {
+                            Ok(text) => {
+                                match serde_json::from_str::<LoadProjectResponse>(&text) {
+                                    Ok(data) => {
+                                        let paid_tier_id =
+                                            data.paid_tier.as_ref().and_then(|tier| tier.id.clone());
+                                        let current_tier_id =
+                                            data.current_tier.as_ref().and_then(|tier| tier.id.clone());
+                                        subscription_tier =
+                                            paid_tier_id.clone().or(current_tier_id.clone());
 
-                                    // The default allowed tier is an onboarding option, not the active tier.
-                                    let detected_gcp_tos = data.current_gcp_tos();
-                                    if detected_gcp_tos.is_some() {
-                                        resolved_is_gcp_tos = detected_gcp_tos;
-                                    }
-
-                                    // 提取积分数据
-                                    if let Some(ref paid_tier) = data.paid_tier {
-                                        credits = extract_credits_from_tier(paid_tier);
-                                        if !credits.is_empty() {
-                                            crate::modules::logger::log_info(&format!(
-                                                "💰 [{}] 积分数据: {} 条 ({})",
-                                                email,
-                                                credits.len(),
-                                                credits
-                                                    .iter()
-                                                    .map(|c| format!(
-                                                        "{}={}",
-                                                        c.credit_type,
-                                                        c.credit_amount.as_deref().unwrap_or("-")
-                                                    ))
-                                                    .collect::<Vec<_>>()
-                                                    .join(", ")
-                                            ));
+                                        // The default allowed tier is an onboarding option, not the active tier.
+                                        let detected_gcp_tos = data.current_gcp_tos();
+                                        if detected_gcp_tos.is_some() {
+                                            resolved_is_gcp_tos = detected_gcp_tos;
                                         }
-                                    }
-                                    if subscription_tier.is_some() {
-                                        log_subscription_tier_result(
-                                            email,
-                                            subscription_tier.as_ref(),
-                                            "loadCodeAssist 正常返回",
-                                        );
-                                    } else {
-                                        let allowed_tier_preview = data
-                                            .allowed_tiers
-                                            .as_ref()
-                                            .map(|tiers| {
-                                                tiers
-                                                    .iter()
-                                                    .filter_map(|tier| tier.id.as_deref())
-                                                    .collect::<Vec<_>>()
-                                                    .join(",")
-                                            })
-                                            .unwrap_or_else(|| "-".to_string());
-                                        let reason = format!(
-                                            "loadCodeAssist 成功但无 tier: paidTier={:?}, currentTier={:?}, allowedTiers=[{}], hasProject={}",
-                                            paid_tier_id,
-                                            current_tier_id,
-                                            allowed_tier_preview,
-                                            data.project.is_some()
-                                        );
-                                        log_subscription_tier_result(
-                                            email,
-                                            subscription_tier.as_ref(),
-                                            &reason,
-                                        );
-                                    }
 
-                                    let response_project_id = data
-                                        .project
-                                        .as_ref()
-                                        .and_then(extract_project_id)
-                                        .filter(|id| {
-                                            !id.trim().is_empty() && id.trim() != "aicode-consumers"
-                                        });
-                                    if let Some(project_id) = response_project_id.clone() {
+                                        // 提取积分数据
+                                        if let Some(ref paid_tier) = data.paid_tier {
+                                            credits = extract_credits_from_tier(paid_tier);
+                                            if !credits.is_empty() {
+                                                crate::modules::logger::log_info(&format!(
+                                                    "💰 [{}] 积分数据: {} 条 ({})",
+                                                    email,
+                                                    credits.len(),
+                                                    credits
+                                                        .iter()
+                                                        .map(|c| format!(
+                                                            "{}={}",
+                                                            c.credit_type,
+                                                            c.credit_amount.as_deref().unwrap_or("-")
+                                                        ))
+                                                        .collect::<Vec<_>>()
+                                                        .join(", ")
+                                                ));
+                                            }
+                                        }
+                                        if subscription_tier.is_some() {
+                                            log_subscription_tier_result(
+                                                email,
+                                                subscription_tier.as_ref(),
+                                                "loadCodeAssist 正常返回",
+                                            );
+                                        } else {
+                                            let allowed_tier_preview = data
+                                                .allowed_tiers
+                                                .as_ref()
+                                                .map(|tiers| {
+                                                    tiers
+                                                        .iter()
+                                                        .filter_map(|tier| tier.id.as_deref())
+                                                        .collect::<Vec<_>>()
+                                                        .join(",")
+                                                })
+                                                .unwrap_or_else(|| "-".to_string());
+                                            let reason = format!(
+                                                "loadCodeAssist 成功但无 tier: paidTier={:?}, currentTier={:?}, allowedTiers=[{}], hasProject={}",
+                                                paid_tier_id,
+                                                current_tier_id,
+                                                allowed_tier_preview,
+                                                data.project.is_some()
+                                            );
+                                            log_subscription_tier_result(
+                                                email,
+                                                subscription_tier.as_ref(),
+                                                &reason,
+                                            );
+                                        }
+
+                                        let raw_response_project = data
+                                            .project
+                                            .as_ref()
+                                            .and_then(extract_project_id)
+                                            .filter(|id| !id.trim().is_empty());
+                                        let response_project_id = raw_response_project
+                                            .as_deref()
+                                            .and_then(|id| valid_cloud_code_project_id(Some(id)))
+                                            .map(str::to_string);
+                                        // Consumer accounts already return "aicode-consumers":
+                                        // keep `project_id: None` for GCP routing safety, and skip
+                                        // unnecessary onboardUser round-trips on every refresh.
+                                        if response_project_id.is_some() || raw_response_project.is_some() {
+                                            return ProjectMetadataResult {
+                                                project_id: response_project_id,
+                                                subscription_tier,
+                                                credits,
+                                                is_gcp_tos: resolved_is_gcp_tos,
+                                            };
+                                        }
+
+                                        if let Some(tiers) = data.allowed_tiers {
+                                            allowed_tiers = tiers;
+                                        }
+
+                                        let onboard_tier = pick_onboard_tier(&allowed_tiers)
+                                            .or_else(|| subscription_tier.clone());
+                                        if let Some(tier_id) = onboard_tier {
+                                            let onboard_project_hint = preferred_project_id
+                                                .as_deref()
+                                                .or(response_project_id.as_deref());
+                                            match try_onboard_user(
+                                                &client,
+                                                base_url,
+                                                access_token,
+                                                &tier_id,
+                                                onboard_project_hint,
+                                            )
+                                            .await
+                                            {
+                                                Ok(project_id) => {
+                                                    let clean_project_id = project_id.filter(|id| {
+                                                        !id.trim().is_empty()
+                                                            && id.trim() != CONSUMER_CLOUD_CODE_PROJECT_ID
+                                                    });
+                                                    if let Some(project_id) = clean_project_id {
+                                                        return ProjectMetadataResult {
+                                                            project_id: Some(project_id),
+                                                            subscription_tier,
+                                                            credits,
+                                                            is_gcp_tos: resolved_is_gcp_tos,
+                                                        };
+                                                    }
+                                                }
+                                                Err(err) => {
+                                                    crate::modules::logger::log_warn(&format!(
+                                                        "⚠️ [{}] onboardUser 失败: {}",
+                                                        email, err
+                                                    ));
+                                                }
+                                            }
+                                        }
+
                                         return ProjectMetadataResult {
-                                            project_id: Some(project_id),
+                                            project_id: None,
                                             subscription_tier,
                                             credits,
                                             is_gcp_tos: resolved_is_gcp_tos,
                                         };
                                     }
-
-                                    if let Some(tiers) = data.allowed_tiers {
-                                        allowed_tiers = tiers;
+                                    Err(err) => {
+                                        last_error = Some(format!("loadCodeAssist 解析失败: {}", err));
+                                        let header_info = format!(
+                                            "status={}, content-type={}, content-encoding={}, content-length={}",
+                                            status,
+                                            header_value(&headers, reqwest::header::CONTENT_TYPE),
+                                            header_value(&headers, reqwest::header::CONTENT_ENCODING),
+                                            header_value(&headers, reqwest::header::CONTENT_LENGTH)
+                                        );
+                                        crate::modules::logger::log_error(&format!(
+                                            "❌ [{}] loadCodeAssist 解析失败: {}, {}",
+                                            email, err, header_info
+                                        ));
+                                        crate::modules::logger::log_error(&format!(
+                                            "❌ [{}] loadCodeAssist 原始响应长度: {}",
+                                            email,
+                                            text.len()
+                                        ));
                                     }
-
-                                    let onboard_tier = pick_onboard_tier(&allowed_tiers)
-                                        .or_else(|| subscription_tier.clone());
-                                    if let Some(tier_id) = onboard_tier {
-                                        let onboard_project_hint = preferred_project_id
-                                            .as_deref()
-                                            .or(response_project_id.as_deref());
-                                        match try_onboard_user(
-                                            &client,
-                                            &base_url,
-                                            access_token,
-                                            &tier_id,
-                                            onboard_project_hint,
-                                        )
-                                        .await
-                                        {
-                                            Ok(project_id) => {
-                                                let clean_project_id = project_id.filter(|id| {
-                                                    !id.trim().is_empty()
-                                                        && id.trim() != "aicode-consumers"
-                                                });
-                                                if let Some(project_id) = clean_project_id {
-                                                    return ProjectMetadataResult {
-                                                        project_id: Some(project_id),
-                                                        subscription_tier,
-                                                        credits,
-                                                        is_gcp_tos: resolved_is_gcp_tos,
-                                                    };
-                                                }
-                                            }
-                                            Err(err) => {
-                                                crate::modules::logger::log_warn(&format!(
-                                                    "⚠️ [{}] onboardUser 失败: {}",
-                                                    email, err
-                                                ));
-                                            }
-                                        }
-                                    }
-
-                                    return ProjectMetadataResult {
-                                        project_id: None,
-                                        subscription_tier,
-                                        credits,
-                                        is_gcp_tos: resolved_is_gcp_tos,
-                                    };
                                 }
-                                Err(err) => {
-                                    last_error = Some(format!("loadCodeAssist 解析失败: {}", err));
-                                    let header_info = format!(
+                            }
+                            Err(err) => {
+                                last_error = Some(format!("loadCodeAssist 读取失败: {}", err));
+                                let header_info = format!(
                                     "status={}, content-type={}, content-encoding={}, content-length={}",
                                     status,
                                     header_value(&headers, reqwest::header::CONTENT_TYPE),
                                     header_value(&headers, reqwest::header::CONTENT_ENCODING),
                                     header_value(&headers, reqwest::header::CONTENT_LENGTH)
                                 );
-                                    crate::modules::logger::log_error(&format!(
-                                        "❌ [{}] loadCodeAssist 解析失败: {}, {}",
-                                        email, err, header_info
-                                    ));
-                                    crate::modules::logger::log_error(&format!(
-                                        "❌ [{}] loadCodeAssist 原始响应长度: {}",
-                                        email,
-                                        text.len()
-                                    ));
-                                }
+                                crate::modules::logger::log_error(&format!(
+                                    "❌ [{}] loadCodeAssist 请求失败: {}, {}",
+                                    email, err, header_info
+                                ));
                             }
                         }
-                        Err(err) => {
-                            last_error = Some(format!("loadCodeAssist 读取失败: {}", err));
-                            let header_info = format!(
-                                "status={}, content-type={}, content-encoding={}, content-length={}",
-                                status,
-                                header_value(&headers, reqwest::header::CONTENT_TYPE),
-                                header_value(&headers, reqwest::header::CONTENT_ENCODING),
-                                header_value(&headers, reqwest::header::CONTENT_LENGTH)
-                            );
-                            crate::modules::logger::log_error(&format!(
-                                "❌ [{}] loadCodeAssist 请求失败: {}, {}",
-                                email, err, header_info
+                    } else if status == reqwest::StatusCode::UNAUTHORIZED {
+                        let text = res.text().await.unwrap_or_default();
+                        let reason = format!(
+                            "loadCodeAssist 返回 401 Unauthorized, base={}, attempt={}/{}, body_len={}",
+                            base_url,
+                            attempt,
+                            attempts_per_endpoint,
+                            text.len()
+                        );
+                        log_subscription_tier_result(email, subscription_tier.as_ref(), &reason);
+                        return ProjectMetadataResult {
+                            project_id: None,
+                            subscription_tier,
+                            credits,
+                            is_gcp_tos: resolved_is_gcp_tos,
+                        };
+                    } else if status == reqwest::StatusCode::FORBIDDEN {
+                        let text = res.text().await.unwrap_or_default();
+                        let reason = format!(
+                            "loadCodeAssist 返回 403 Forbidden, base={}, attempt={}/{}, body_len={}",
+                            base_url,
+                            attempt,
+                            attempts_per_endpoint,
+                            text.len()
+                        );
+                        last_error = Some(reason.clone());
+                        if has_next_endpoint {
+                            crate::modules::logger::log_warn(&format!(
+                                "⚠️ [{}] {}，尝试备用端点",
+                                email, reason
                             ));
+                            break;
+                        }
+                        log_subscription_tier_result(email, subscription_tier.as_ref(), &reason);
+                        return ProjectMetadataResult {
+                            project_id: None,
+                            subscription_tier,
+                            credits,
+                            is_gcp_tos: resolved_is_gcp_tos,
+                        };
+                    } else {
+                        let text = res.text().await.unwrap_or_default();
+                        let retryable = should_try_next_endpoint(status, base_url);
+                        if retryable {
+                            quota_endpoint_health().mark_failure(base_url);
+                        }
+                        last_error = Some(format!(
+                            "loadCodeAssist 失败: status={}, base={}, attempt={}/{}, body_len={}",
+                            status,
+                            base_url,
+                            attempt,
+                            attempts_per_endpoint,
+                            text.len()
+                        ));
+                        if retryable && attempt < attempts_per_endpoint {
+                            let delay = get_backoff_delay_ms(attempt + 1);
+                            if delay > 0 {
+                                tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+                            }
+                            continue;
+                        }
+                        if retryable && has_next_endpoint {
+                            break;
                         }
                     }
-                } else if status == reqwest::StatusCode::UNAUTHORIZED {
-                    let text = res.text().await.unwrap_or_default();
-                    let reason = format!(
-                        "loadCodeAssist 返回 401 Unauthorized, base={}, attempt={}/{}, body_len={}",
-                        base_url,
-                        attempt,
-                        DEFAULT_ATTEMPTS,
-                        text.len()
-                    );
-                    log_subscription_tier_result(email, subscription_tier.as_ref(), &reason);
-                    return ProjectMetadataResult {
-                        project_id: None,
-                        subscription_tier,
-                        credits,
-                        is_gcp_tos: resolved_is_gcp_tos,
-                    };
-                } else if status == reqwest::StatusCode::FORBIDDEN {
-                    let text = res.text().await.unwrap_or_default();
-                    let reason = format!(
-                        "loadCodeAssist 返回 403 Forbidden, base={}, attempt={}/{}, body_len={}",
-                        base_url,
-                        attempt,
-                        DEFAULT_ATTEMPTS,
-                        text.len()
-                    );
-                    log_subscription_tier_result(email, subscription_tier.as_ref(), &reason);
-                    return ProjectMetadataResult {
-                        project_id: None,
-                        subscription_tier,
-                        credits,
-                        is_gcp_tos: resolved_is_gcp_tos,
-                    };
-                } else {
-                    let text = res.text().await.unwrap_or_default();
-                    let retryable =
-                        status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.as_u16() >= 500;
+                }
+                Err(e) => {
+                    quota_endpoint_health().mark_failure(base_url);
                     last_error = Some(format!(
-                        "loadCodeAssist 失败: status={}, base={}, attempt={}/{}, body_len={}",
-                        status,
-                        base_url,
-                        attempt,
-                        DEFAULT_ATTEMPTS,
-                        text.len()
+                        "loadCodeAssist 网络错误: base={}, attempt={}/{}, error={}",
+                        base_url, attempt, attempts_per_endpoint, e
                     ));
-                    if retryable && attempt < DEFAULT_ATTEMPTS {
+                    if attempt < attempts_per_endpoint {
                         let delay = get_backoff_delay_ms(attempt + 1);
                         if delay > 0 {
                             tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
                         }
                         continue;
                     }
-                }
-            }
-            Err(e) => {
-                last_error = Some(format!(
-                    "loadCodeAssist 网络错误: base={}, attempt={}/{}, error={}",
-                    base_url, attempt, DEFAULT_ATTEMPTS, e
-                ));
-                if attempt < DEFAULT_ATTEMPTS {
-                    let delay = get_backoff_delay_ms(attempt + 1);
-                    if delay > 0 {
-                        tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+                    if has_next_endpoint {
+                        break;
                     }
-                    continue;
                 }
             }
         }
@@ -1260,20 +1449,27 @@ fn build_quota_data_from_response(
                             .get("displayName")
                             .and_then(|v| v.as_str())
                             .map(|s| s.to_string());
-                        let remaining_fraction =
-                            bucket.get("remainingFraction").and_then(|v| v.as_f64());
                         let reset_time = bucket
                             .get("resetTime")
                             .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
                             .map(|s| s.to_string());
+                        // Protobuf v3 omits zero-value `remainingFraction: 0.0` when exhausted;
+                        // treat omitted fraction with a non-empty resetTime as 0%.
+                        let remaining_fraction = bucket
+                            .get("remainingFraction")
+                            .and_then(|v| v.as_f64())
+                            .or_else(|| reset_time.as_ref().map(|_| 0.0));
 
                         if let (Some(id), Some(fraction)) = (bucket_id, remaining_fraction) {
+                            let clamped = fraction.clamp(0.0, 1.0);
                             quota_data.models.push(crate::models::quota::ModelQuota {
                                 name: id,
                                 display_name,
-                                percentage: (fraction * 100.0) as i32,
+                                percentage: (clamped * 100.0) as i32,
                                 reset_time: reset_time.unwrap_or_default(),
-                                summary_exhausted: Some(fraction == 0.0),
+                                summary_exhausted: Some(clamped == 0.0),
                             });
                         }
                     }
@@ -1445,192 +1641,284 @@ async fn fetch_quota_with_project_metadata(
     }
 
     let client = create_client();
-    let payload = effective_project_id
-        .as_ref()
-        .filter(|id| !id.trim().is_empty() && id.trim() != "aicode-consumers")
-        .map(|id| json!({ "project": id }))
-        .unwrap_or_else(|| json!({}));
+    let payload = build_quota_request_payload(effective_project_id.as_deref(), ctx.is_gcp_tos);
     let cloud_code_user_agent = build_cloud_code_user_agent();
+    let candidate_base_urls =
+        quota_endpoint_health().order_endpoints(&resolve_quota_data_base_urls(base_url));
+    let attempts_per_endpoint = if candidate_base_urls.len() <= 1 { 3 } else { 2 };
+    let mut last_error: Option<AppError> = None;
 
-    let max_retries = 3;
-
-    for attempt in 1..=max_retries {
-        match client
-            .post(format!("{}/{}", base_url, FETCH_AVAILABLE_MODELS_PATH))
-            .bearer_auth(access_token)
-            .header(reqwest::header::USER_AGENT, &cloud_code_user_agent)
-            .header(reqwest::header::ACCEPT_ENCODING, "gzip")
-            .json(&payload)
-            .send()
-            .await
-        {
-            Ok(response) => {
-                let status = response.status();
-                let mut models_error = None;
-                let mut payload_value = if status == reqwest::StatusCode::FORBIDDEN {
-                    let text = response.text().await.unwrap_or_default();
-                    let error = parse_google_api_error_with_email(status.as_u16(), &text, Some(email));
-                    if is_explicit_quota_denial(
-                        error.reason.as_deref(),
-                        error.validation_url.as_deref(),
-                    ) {
-                        let mut quota = QuotaData::new();
-                        quota.is_forbidden = true;
-                        quota.subscription_tier = subscription_tier.clone();
-                        quota.credits = credits.clone();
-                        quota.is_gcp_tos = is_gcp_tos;
-                        quota.project_id = resolved_project_id.clone();
-                        return Ok(QuotaFetchResult { quota, error: Some(error) });
-                    }
-                    crate::modules::logger::log_warn(
-                        "[Quota] fetchAvailableModels 返回 403，继续检查配额摘要",
-                    );
-                    models_error = Some(error);
-                    json!({"models": {}})
-                } else {
-                    if response.error_for_status_ref().is_err() {
-                        if attempt < max_retries {
-                            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-                            continue;
-                        }
+    for (ep_idx, endpoint_base) in candidate_base_urls.iter().enumerate() {
+        let has_next_endpoint = ep_idx + 1 < candidate_base_urls.len();
+        for attempt in 1..=attempts_per_endpoint {
+            match client
+                .post(format!("{}/{}", endpoint_base, FETCH_AVAILABLE_MODELS_PATH))
+                .bearer_auth(access_token)
+                .header(reqwest::header::USER_AGENT, &cloud_code_user_agent)
+                .header(reqwest::header::ACCEPT_ENCODING, "gzip")
+                .json(&payload)
+                .send()
+                .await
+            {
+                Ok(response) => {
+                    let status = response.status();
+                    let mut models_error = None;
+                    let mut payload_value = if status == reqwest::StatusCode::FORBIDDEN {
                         let text = response.text().await.unwrap_or_default();
-                        return Err(AppError::Unknown(format!("API 错误: {} - {}", status, text)));
-                    }
-                    let body = response.text().await.map_err(AppError::Network)?;
-                    serde_json::from_str::<serde_json::Value>(&body)
-                        .map_err(|e| AppError::Unknown(format!("API 响应解析失败: {}", e)))?
-                };
-
-                // Fetch retrieveUserQuotaSummary to get weekly and 5h buckets
-                let mut quota_summary_val: Option<serde_json::Value> = None;
-                let mut quota_summary_error: Option<QuotaFetchError> = None;
-                let summary_url = format!("{}/v1internal:retrieveUserQuotaSummary", base_url);
-                crate::modules::logger::log_info(&format!(
-                    "[Quota] 发送 retrieveUserQuotaSummary, url: {}",
-                    summary_url
-                ));
-                match client
-                    .post(&summary_url)
-                    .bearer_auth(access_token)
-                    .header(reqwest::header::USER_AGENT, &cloud_code_user_agent)
-                    .header(reqwest::header::ACCEPT_ENCODING, "gzip")
-                    .json(&payload)
-                    .send()
-                    .await
-                {
-                    Ok(res) => {
-                        let status = res.status();
-                        crate::modules::logger::log_info(&format!(
-                            "[Quota] retrieveUserQuotaSummary 返回状态码: {}",
-                            status
-                        ));
-                        if status.is_success() {
-                            if let Ok(summary_body) = res.text().await {
-                                crate::modules::logger::log_info(&format!(
-                                    "[Quota] retrieveUserQuotaSummary 响应长度: {}",
-                                    summary_body.len()
+                        let error =
+                            parse_google_api_error_with_email(status.as_u16(), &text, Some(email));
+                        if is_explicit_quota_denial(
+                            error.reason.as_deref(),
+                            error.validation_url.as_deref(),
+                        ) {
+                            let mut quota = QuotaData::new();
+                            quota.is_forbidden = true;
+                            quota.subscription_tier = subscription_tier.clone();
+                            quota.credits = credits.clone();
+                            quota.is_gcp_tos = is_gcp_tos;
+                            quota.project_id = resolved_project_id.clone();
+                            return Ok(QuotaFetchResult {
+                                quota,
+                                error: Some(error),
+                            });
+                        }
+                        crate::modules::logger::log_warn(
+                            "[Quota] fetchAvailableModels 返回 403，继续检查配额摘要",
+                        );
+                        models_error = Some(error);
+                        json!({"models": {}})
+                    } else if status == reqwest::StatusCode::UNAUTHORIZED {
+                        let text = response.text().await.unwrap_or_default();
+                        return Err(AppError::Unknown(format!(
+                            "API 错误: {} - {}",
+                            status, text
+                        )));
+                    } else {
+                        if response.error_for_status_ref().is_err() {
+                            let text = response.text().await.unwrap_or_default();
+                            let retryable = should_try_next_endpoint(status, endpoint_base);
+                            if retryable {
+                                quota_endpoint_health().mark_failure(endpoint_base);
+                            }
+                            last_error = Some(AppError::Unknown(format!(
+                                "API 错误: {} - {}",
+                                status, text
+                            )));
+                            if retryable && has_next_endpoint {
+                                crate::modules::logger::log_warn(&format!(
+                                    "[Quota] fetchAvailableModels {} 返回 {}，切换备用端点",
+                                    endpoint_base, status
                                 ));
-                                if let Ok(val) =
-                                    serde_json::from_str::<serde_json::Value>(&summary_body)
-                                {
-                                    quota_summary_val = Some(val.clone());
-                                    // Merge into payload_value for caching
-                                    if let Some(obj) = payload_value.as_object_mut() {
-                                        obj.insert("quota_summary".to_string(), val);
-                                        crate::modules::logger::log_info(
-                                            "[Quota] 成功将 quota_summary 合并到 payload_value",
-                                        );
-                                    }
-                                } else {
-                                    crate::modules::logger::log_error(
-                                        "[Quota] retrieveUserQuotaSummary JSON 解析失败",
-                                    );
-                                }
-                            } else {
-                                crate::modules::logger::log_error(
-                                    "[Quota] retrieveUserQuotaSummary 读取 body 失败",
-                                );
+                                break;
                             }
-                        } else {
-                            let err_text = res.text().await.unwrap_or_default();
-                            crate::modules::logger::log_warn(&format!(
-                                "[Quota] retrieveUserQuotaSummary 请求未成功: {}, body: {}",
-                                status, err_text
-                            ));
-                            let parsed = parse_google_api_error_with_email(
-                                status.as_u16(),
-                                &err_text,
-                                Some(email),
+                            if retryable && attempt < attempts_per_endpoint {
+                                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                                continue;
+                            }
+                            return Err(last_error.unwrap());
+                        }
+                        quota_endpoint_health().mark_success(endpoint_base);
+                        let body = response.text().await.map_err(AppError::Network)?;
+                        serde_json::from_str::<serde_json::Value>(&body)
+                            .map_err(|e| AppError::Unknown(format!("API 响应解析失败: {}", e)))?
+                    };
+
+                    // Fetch retrieveUserQuotaSummary to get weekly and 5h buckets (with endpoint fallback)
+                    let (quota_summary_val, quota_summary_error) = fetch_quota_summary_with_fallback(
+                        &client,
+                        &candidate_base_urls,
+                        endpoint_base,
+                        access_token,
+                        email,
+                        &cloud_code_user_agent,
+                        &payload,
+                        models_error.is_some(),
+                    )
+                    .await;
+                    if let Some(ref val) = quota_summary_val {
+                        if let Some(obj) = payload_value.as_object_mut() {
+                            obj.insert("quota_summary".to_string(), val.clone());
+                            crate::modules::logger::log_info(
+                                "[Quota] 成功将 quota_summary 合并到 payload_value",
                             );
-                            let explicitly_denied = if models_error.is_some() {
-                                is_explicit_quota_denial(
-                                    parsed.reason.as_deref(),
-                                    parsed.validation_url.as_deref(),
-                                )
-                            } else {
-                                parsed.reason.as_deref() == Some("VALIDATION_REQUIRED")
-                                    || parsed.validation_url.is_some()
-                                    || parsed.message.contains("Verify your account")
-                            };
-                            if explicitly_denied {
-                                quota_summary_error = Some(parsed);
-                            }
                         }
                     }
-                    Err(e) => {
-                        crate::modules::logger::log_warn(&format!(
-                            "[Quota] retrieveUserQuotaSummary 发送失败: {}",
-                            e
-                        ));
-                    }
-                }
 
-                if models_error.is_none() && quota_summary_error.is_none() {
-                    write_api_cache(
-                        "authorized",
-                        "desktop",
-                        email,
-                        effective_project_id.clone(),
-                        payload_value.clone(),
+                    if models_error.is_none() && quota_summary_error.is_none() {
+                        write_api_cache(
+                            "authorized",
+                            "desktop",
+                            email,
+                            effective_project_id.clone(),
+                            payload_value.clone(),
+                        );
+                    }
+
+                    let quota_response: QuotaResponse = serde_json::from_value(payload_value)
+                        .map_err(|e| AppError::Unknown(format!("API 响应解析失败: {}", e)))?;
+                    let mut quota_data = build_quota_data_from_response(
+                        quota_response,
+                        subscription_tier.clone(),
+                        credits.clone(),
+                        quota_summary_val,
+                        is_gcp_tos,
+                        resolved_project_id.clone(),
                     );
-                }
 
-                let quota_response: QuotaResponse = serde_json::from_value(payload_value)
-                    .map_err(|e| AppError::Unknown(format!("API 响应解析失败: {}", e)))?;
-                let mut quota_data = build_quota_data_from_response(
-                    quota_response,
-                    subscription_tier.clone(),
-                    credits.clone(),
-                    quota_summary_val,
-                    is_gcp_tos,
-                    resolved_project_id.clone(),
-                );
-
-                if models_error.is_some() {
-                    quota_data.is_forbidden = quota_summary_error.is_some();
-                    if quota_data.models.is_empty() {
-                        quota_data.quota_summary_stale = true;
-                        quota_data.quota_summary_updated_at = None;
-                        quota_data.quota_summary_groups = None;
+                    if models_error.is_some() {
+                        quota_data.is_forbidden = quota_summary_error.is_some();
+                        if quota_data.models.is_empty() {
+                            quota_data.quota_summary_stale = true;
+                            quota_data.quota_summary_updated_at = None;
+                            quota_data.quota_summary_groups = None;
+                        }
                     }
+                    return Ok(QuotaFetchResult {
+                        error: quota_summary_error
+                            .or_else(|| models_error.filter(|_| quota_data.models.is_empty())),
+                        quota: quota_data,
+                    });
                 }
-                return Ok(QuotaFetchResult {
-                    error: quota_summary_error
-                        .or_else(|| models_error.filter(|_| quota_data.models.is_empty())),
-                    quota: quota_data,
-                });
-            }
-            Err(e) => {
-                if attempt < max_retries {
-                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-                } else {
-                    return Err(AppError::Network(e));
+                Err(e) => {
+                    quota_endpoint_health().mark_failure(endpoint_base);
+                    if has_next_endpoint {
+                        crate::modules::logger::log_warn(&format!(
+                            "[Quota] fetchAvailableModels 网络异常 ({})，切换备用端点: {}",
+                            endpoint_base, e
+                        ));
+                        last_error = Some(AppError::Network(e));
+                        break;
+                    }
+                    if attempt < attempts_per_endpoint {
+                        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                        last_error = Some(AppError::Network(e));
+                    } else {
+                        return Err(AppError::Network(e));
+                    }
                 }
             }
         }
     }
 
-    Err(AppError::Unknown("配额查询失败".to_string()))
+    Err(last_error.unwrap_or_else(|| AppError::Unknown("配额查询失败".to_string())))
+}
+
+async fn fetch_quota_summary_with_fallback(
+    client: &reqwest::Client,
+    candidate_base_urls: &[String],
+    preferred_base: &str,
+    access_token: &str,
+    email: &str,
+    cloud_code_user_agent: &str,
+    payload: &serde_json::Value,
+    models_had_error: bool,
+) -> (Option<serde_json::Value>, Option<QuotaFetchError>) {
+    let mut ordered_bases = Vec::with_capacity(candidate_base_urls.len());
+    ordered_bases.push(preferred_base.to_string());
+    for candidate in candidate_base_urls {
+        if candidate != preferred_base {
+            ordered_bases.push(candidate.clone());
+        }
+    }
+
+    let mut last_explicit_error: Option<QuotaFetchError> = None;
+
+    for (idx, base_url) in ordered_bases.iter().enumerate() {
+        let has_next = idx + 1 < ordered_bases.len();
+        let summary_url = format!("{}/{}", base_url, RETRIEVE_USER_QUOTA_SUMMARY_PATH);
+        crate::modules::logger::log_info(&format!(
+            "[Quota] 发送 retrieveUserQuotaSummary, url: {}",
+            summary_url
+        ));
+        match client
+            .post(&summary_url)
+            .bearer_auth(access_token)
+            .header(reqwest::header::USER_AGENT, cloud_code_user_agent)
+            .header(reqwest::header::ACCEPT_ENCODING, "gzip")
+            .json(payload)
+            .send()
+            .await
+        {
+            Ok(res) => {
+                let status = res.status();
+                crate::modules::logger::log_info(&format!(
+                    "[Quota] retrieveUserQuotaSummary 返回状态码: {}",
+                    status
+                ));
+                if status.is_success() {
+                    quota_endpoint_health().mark_success(base_url);
+                    if let Ok(summary_body) = res.text().await {
+                        crate::modules::logger::log_info(&format!(
+                            "[Quota] retrieveUserQuotaSummary 响应长度: {}",
+                            summary_body.len()
+                        ));
+                        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&summary_body) {
+                            return (Some(val), None);
+                        }
+                        crate::modules::logger::log_error(
+                            "[Quota] retrieveUserQuotaSummary JSON 解析失败",
+                        );
+                    } else {
+                        crate::modules::logger::log_error(
+                            "[Quota] retrieveUserQuotaSummary 读取 body 失败",
+                        );
+                    }
+                    if has_next {
+                        continue;
+                    }
+                    return (None, last_explicit_error);
+                }
+
+                let err_text = res.text().await.unwrap_or_default();
+                crate::modules::logger::log_warn(&format!(
+                    "[Quota] retrieveUserQuotaSummary 请求未成功: {}, body: {}",
+                    status, err_text
+                ));
+                if should_try_next_endpoint(status, base_url) {
+                    quota_endpoint_health().mark_failure(base_url);
+                }
+                let parsed =
+                    parse_google_api_error_with_email(status.as_u16(), &err_text, Some(email));
+                let is_validation = parsed.reason.as_deref() == Some("VALIDATION_REQUIRED")
+                    || parsed.validation_url.is_some()
+                    || parsed.message.contains("Verify your account");
+                if is_validation {
+                    return (None, Some(parsed));
+                }
+                let explicitly_denied = if models_had_error {
+                    is_explicit_quota_denial(
+                        parsed.reason.as_deref(),
+                        parsed.validation_url.as_deref(),
+                    )
+                } else {
+                    false
+                };
+                if explicitly_denied {
+                    last_explicit_error = Some(parsed);
+                }
+                if has_next && (should_try_next_endpoint(status, base_url) || status == reqwest::StatusCode::FORBIDDEN) {
+                    crate::modules::logger::log_warn(&format!(
+                        "[Quota] retrieveUserQuotaSummary 尝试切换备用端点 (上次状态: {})",
+                        status
+                    ));
+                    continue;
+                }
+                return (None, last_explicit_error);
+            }
+            Err(e) => {
+                quota_endpoint_health().mark_failure(base_url);
+                crate::modules::logger::log_warn(&format!(
+                    "[Quota] retrieveUserQuotaSummary 发送失败: {}",
+                    e
+                ));
+                if has_next {
+                    continue;
+                }
+            }
+        }
+    }
+
+    (None, last_explicit_error)
 }
 
 #[cfg(test)]

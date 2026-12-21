@@ -36,6 +36,7 @@ import { getGrokPlanBadge, getGrokPlanBadgeClass, type GrokAccount } from '../ty
 import { getZedPlanBadge, getZedPlanTone, type ZedAccount } from '../types/zed';
 import { getMinimaxCodePlanBadge, getMinimaxCodePlanBadgeClass, type MinimaxCodeAccount } from '../types/minimaxCode';
 import { getDeepSeekPlanBadge, type DeepSeekAccount } from '../types/deepseek';
+import { getDoubaoPlanBadge, type DoubaoAccount } from '../types/doubao';
 import { SingleSelectDropdown } from './SingleSelectDropdown';
 import {
   moveAccountsBetweenCodexGroups,
@@ -849,6 +850,9 @@ export function UniversalGroupAccountPickerModal({
                   badge.className = getMinimaxCodePlanBadgeClass(rawMinimaxPlan, account as MinimaxCodeAccount);
                 } else if (platform === 'deepseek') {
                   badge.label = getDeepSeekPlanBadge(account as DeepSeekAccount);
+                  badge.className = 'free';
+                } else if (platform === 'doubao') {
+                  badge.label = getDoubaoPlanBadge(account as DoubaoAccount);
                   badge.className = 'free';
                 } else if (platform === 'zed') {
                   badge.label = getZedPlanBadge(account as ZedAccount);

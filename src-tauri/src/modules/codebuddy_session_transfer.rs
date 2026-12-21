@@ -3,7 +3,7 @@
 //! 官方客户端将正文按 UID 存在 CodeBuddyExtension 下，同时在每个实例自己的
 //! codebuddy-sessions.vscdb 中按 userId 过滤会话。切号时必须同时处理两处。
 
-use rusqlite::Connection;
+use rusqlite::{types::ValueRef, Connection, TransactionBehavior};
 use serde_json::{Map, Value};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -22,7 +22,7 @@ pub struct CodebuddySessionTransferReport {
     pub replaced_conversations: usize,
     pub updated_session_rows: usize,
     pub scanned_workspaces: usize,
-    skipped_empty_index_workspaces: usize,
+    pub(crate) skipped_empty_index_workspaces: usize,
 }
 
 pub fn extract_codebuddy_uid(session_json: &str) -> Option<String> {
@@ -164,18 +164,55 @@ fn operation_id() -> String {
     format!("{}-{}", timestamp, std::process::id())
 }
 
+#[cfg(test)]
 pub(crate) fn sync_history_between_accounts(
     extension_data_dir: &Path,
     source_uid: &str,
     target_uid: &str,
     backup_root: &Path,
 ) -> Result<CodebuddySessionTransferReport, String> {
-    sync_history(
+    sync_history_between_accounts_with_available(
         extension_data_dir,
         source_uid,
         target_uid,
         backup_root,
         None,
+    )
+}
+
+pub(crate) fn sync_history_between_accounts_with_available(
+    extension_data_dir: &Path,
+    source_uid: &str,
+    target_uid: &str,
+    backup_root: &Path,
+    available: Option<&mut HashSet<String>>,
+) -> Result<CodebuddySessionTransferReport, String> {
+    let transfer_lock = TRANSFER_LOCK.get_or_init(|| Mutex::new(()));
+    let _guard = transfer_lock
+        .try_lock()
+        .map_err(|_| "CodeBuddy 本地会话合并正在进行，请稍后重试".to_string())?;
+    sync_history_between_accounts_locked(
+        extension_data_dir,
+        source_uid,
+        target_uid,
+        backup_root,
+        available,
+    )
+}
+
+fn sync_history_between_accounts_locked(
+    extension_data_dir: &Path,
+    source_uid: &str,
+    target_uid: &str,
+    backup_root: &Path,
+    available: Option<&mut HashSet<String>>,
+) -> Result<CodebuddySessionTransferReport, String> {
+    sync_history(
+        extension_data_dir,
+        source_uid,
+        target_uid,
+        backup_root,
+        available,
         true,
     )
 }
@@ -229,8 +266,11 @@ fn sync_history(
         {
             continue;
         }
+        reject_symlink_if_exists(&source_account_root)?;
+        reject_symlink_if_exists(&source_history_root)?;
         reject_symlink_if_exists(&target_account_root)?;
         let target_history_root = target_account_root.join("history");
+        reject_symlink_if_exists(&target_history_root)?;
 
         let workspaces = fs::read_dir(&source_history_root).map_err(|error| {
             format!(
@@ -286,7 +326,7 @@ fn merge_workspace_history(
     if !source_index_path.is_file() {
         return Ok(CodebuddySessionTransferReport::default());
     }
-    let allow_empty = available.is_some();
+    let allow_empty = true;
     let Some(source_index) = read_workspace_index(&source_index_path, allow_empty)? else {
         return Ok(skip_empty_workspace(&source_index_path));
     };
@@ -370,12 +410,14 @@ fn merge_workspace_history(
         merged.push(conversation);
     }
 
+    let mut known_conversation_ids: HashSet<String> = target_positions.keys().cloned().collect();
     let mut report = CodebuddySessionTransferReport::default();
     for source_conversation in source_conversations {
         let Some(id) = conversation_id(&source_conversation) else {
             continue;
         };
         validate_conversation_id(id)?;
+        known_conversation_ids.insert(id.to_string());
         let source_conversation_dir = source_workspace.join(id);
         if !source_conversation_dir.is_dir() {
             logger::log_warn(&format!(
@@ -438,9 +480,12 @@ fn merge_workspace_history(
                         target_conversation_dir.display()
                     ));
                 }
-                if !target_conversation_dir.is_dir()
-                    || conversation_is_newer(&source_conversation, &merged[target_index])
-                {
+                if should_replace_existing_conversation(
+                    &source_conversation,
+                    &merged[target_index],
+                    &source_conversation_dir,
+                    &target_conversation_dir,
+                ) {
                     ensure_workspace_index_backup(
                         &target_index_path,
                         backup_root,
@@ -506,6 +551,13 @@ fn merge_workspace_history(
     }
     if let Some(recent) = target_recent.filter(|_| recent_changed) {
         if target_had_recent {
+            fs::create_dir_all(backup_root).map_err(|error| {
+                format!(
+                    "创建 CodeBuddy 会话备份目录失败: path={}, error={}",
+                    backup_root.display(),
+                    error
+                )
+            })?;
             fs::copy(&target_recent_path, backup_root.join("recent.json"))
                 .map_err(|error| format!("备份 CodeBuddy 最近会话索引失败: {error}"))?;
         }
@@ -513,6 +565,14 @@ fn merge_workspace_history(
             .map_err(|error| format!("序列化 CodeBuddy 最近会话索引失败: {error}"))?;
         atomic_write::write_string_atomic(&target_recent_path, &serialized)?;
     }
+
+    sync_auxiliary_workspace_entries(
+        source_account_root,
+        target_account_root,
+        workspace_name,
+        &known_conversation_ids,
+        backup_root,
+    )?;
 
     Ok(report)
 }
@@ -523,6 +583,11 @@ fn ensure_workspace_index_backup(
     backup_created: &mut bool,
 ) -> Result<(), String> {
     if *backup_created {
+        return Ok(());
+    }
+    reject_symlink_if_exists(target_index_path)?;
+    if !target_index_path.exists() {
+        *backup_created = true;
         return Ok(());
     }
     fs::create_dir_all(backup_root).map_err(|error| {
@@ -556,13 +621,19 @@ fn skip_empty_workspace(path: &Path) -> CodebuddySessionTransferReport {
 
 fn read_workspace_index(path: &Path, allow_empty: bool) -> Result<Option<Value>, String> {
     reject_symlink_if_exists(path)?;
-    let content = fs::read_to_string(path).map_err(|error| {
-        format!(
-            "读取 CodeBuddy 工作区索引失败: path={}, error={}",
-            path.display(),
-            error
-        )
-    })?;
+    let content = match fs::read_to_string(path) {
+        Ok(content) => content,
+        Err(error) if allow_empty && error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(None);
+        }
+        Err(error) => {
+            return Err(format!(
+                "读取 CodeBuddy 工作区索引失败: path={}, error={}",
+                path.display(),
+                error
+            ));
+        }
+    };
     if allow_empty && content.is_empty() {
         return Ok(None);
     }
@@ -612,16 +683,29 @@ fn read_workspace_recent(path: &Path) -> Result<Option<Map<String, Value>>, Stri
     }
 }
 
+fn parse_timestamp_value(value: Option<&Value>) -> Option<i64> {
+    let value = value?;
+    if let Some(timestamp) = value.as_i64() {
+        return Some(timestamp);
+    }
+    value
+        .as_str()
+        .and_then(|timestamp| chrono::DateTime::parse_from_rfc3339(timestamp).ok())
+        .map(|timestamp| timestamp.timestamp_millis())
+}
+
 // Newer clients persist message times separately and overlay them on index.json.
 fn apply_workspace_recent(items: &mut [Value], recent: Option<&Map<String, Value>>) {
     let Some(recent) = recent else { return };
     for item in items {
-        if let Some(timestamp) = conversation_id(item)
-            .and_then(|id| recent.get(id))
-            .and_then(Value::as_str)
-            .filter(|value| chrono::DateTime::parse_from_rfc3339(value).is_ok())
-        {
-            item["lastMessageAt"] = Value::String(timestamp.to_owned());
+        let Some(recent_value) = conversation_id(item).and_then(|id| recent.get(id)) else {
+            continue;
+        };
+        let Some(recent_ms) = parse_timestamp_value(Some(recent_value)) else {
+            continue;
+        };
+        if recent_ms > conversation_timestamp(item) {
+            item["lastMessageAt"] = recent_value.clone();
         }
     }
 }
@@ -653,10 +737,18 @@ fn conversation_id(conversation: &Value) -> Option<&str> {
 }
 
 fn validate_conversation_id(id: &str) -> Result<(), String> {
-    if id.is_empty() || id.contains('/') || id.contains('\\') || id.contains("..") {
+    let trimmed = id.trim();
+    if trimmed.is_empty() || trimmed != id {
+        return Err("CodeBuddy conversationId 为空或包含首尾空白".to_string());
+    }
+    if id.contains('/') || id.contains('\\') || id.contains("..") || id.contains('\0') {
         return Err("CodeBuddy conversationId 包含不安全的路径字符".to_string());
     }
-    Ok(())
+    let mut components = Path::new(id).components();
+    match (components.next(), components.next()) {
+        (Some(Component::Normal(_)), None) => Ok(()),
+        _ => Err("CodeBuddy conversationId 不是安全的单级路径".to_string()),
+    }
 }
 
 fn reject_symlink_if_exists(path: &Path) -> Result<(), String> {
@@ -704,40 +796,217 @@ fn conversation_is_newer(source: &Value, target: &Value) -> bool {
     compare_conversation_recency(source, target) == Ordering::Greater
 }
 
+fn should_replace_existing_conversation(
+    source: &Value,
+    target: &Value,
+    source_dir: &Path,
+    target_dir: &Path,
+) -> bool {
+    if !target_dir.is_dir() {
+        return true;
+    }
+    match compare_conversation_recency(source, target) {
+        Ordering::Greater => true,
+        Ordering::Less => false,
+        Ordering::Equal => match (latest_path_mtime(source_dir), latest_path_mtime(target_dir)) {
+            (Some(source_mtime), Some(target_mtime)) => source_mtime > target_mtime,
+            _ => false,
+        },
+    }
+}
+
+fn latest_path_mtime(path: &Path) -> Option<SystemTime> {
+    fn walk(path: &Path, depth: usize, latest: &mut Option<SystemTime>) {
+        if depth > 8 {
+            return;
+        }
+        let Ok(metadata) = fs::symlink_metadata(path) else {
+            return;
+        };
+        if metadata.file_type().is_symlink() {
+            return;
+        }
+        if metadata.is_file() {
+            if let Ok(modified) = metadata.modified() {
+                if latest.is_none_or(|current| modified > current) {
+                    *latest = Some(modified);
+                }
+            }
+            return;
+        }
+        if !metadata.is_dir() {
+            return;
+        }
+        let Ok(entries) = fs::read_dir(path) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            walk(&entry.path(), depth + 1, latest);
+        }
+    }
+    let mut latest = None;
+    walk(path, 0, &mut latest);
+    latest
+}
+
 fn compare_conversation_recency(left: &Value, right: &Value) -> Ordering {
     conversation_timestamp(left).cmp(&conversation_timestamp(right))
 }
 
 fn conversation_timestamp(conversation: &Value) -> i64 {
-    let value = conversation.get("lastMessageAt");
-    if let Some(timestamp) = value.and_then(Value::as_i64) {
-        return timestamp;
+    let mut best: Option<i64> = None;
+    for key in ["lastMessageAt", "updatedAt", "lastUpdatedAt", "modifiedAt"] {
+        if let Some(ts) = parse_timestamp_value(conversation.get(key)) {
+            best = Some(best.map_or(ts, |current| current.max(ts)));
+        }
     }
-    value
-        .and_then(Value::as_str)
-        .and_then(|timestamp| chrono::DateTime::parse_from_rfc3339(timestamp).ok())
-        .map(|timestamp| timestamp.timestamp_millis())
+    best.or_else(|| parse_timestamp_value(conversation.get("createdAt")))
         .unwrap_or_default()
 }
+
+const AUXILIARY_WORKSPACE_KINDS: [&str; 5] = [
+    "check-point",
+    "file-tree",
+    "plan-task",
+    "genie-cache",
+    "connectors",
+];
 
 fn copy_auxiliary_workspace_roots(
     source_account_root: &Path,
     target_account_root: &Path,
     workspace_name: &std::ffi::OsStr,
 ) -> Result<(), String> {
-    for kind in [
-        "check-point",
-        "file-tree",
-        "plan-task",
-        "genie-cache",
-        "connectors",
-    ] {
-        let source = source_account_root.join(kind).join(workspace_name);
+    for kind in AUXILIARY_WORKSPACE_KINDS {
+        let source_kind = source_account_root.join(kind);
+        reject_symlink_if_exists(&source_kind)?;
+        let source = source_kind.join(workspace_name);
         if source.is_dir() {
-            copy_dir_atomic(
-                &source,
-                &target_account_root.join(kind).join(workspace_name),
-            )?;
+            reject_symlink_if_exists(&source)?;
+            let target_kind = target_account_root.join(kind);
+            reject_symlink_if_exists(&target_kind)?;
+            let target = target_kind.join(workspace_name);
+            reject_symlink_if_exists(&target)?;
+            copy_dir_atomic(&source, &target)?;
+        }
+    }
+    Ok(())
+}
+
+/// When reusing an existing target account (`B -> A`), sync workspace-level
+/// auxiliary entries (not keyed by individual conversation IDs) so workspace
+/// state matches the fresh-target (`B -> C`) path without clobbering newer
+/// target conversation subdirectories.
+fn sync_auxiliary_workspace_entries(
+    source_account_root: &Path,
+    target_account_root: &Path,
+    workspace_name: &std::ffi::OsStr,
+    known_conversation_ids: &HashSet<String>,
+    backup_root: &Path,
+) -> Result<(), String> {
+    for kind in AUXILIARY_WORKSPACE_KINDS {
+        let source_kind = source_account_root.join(kind);
+        reject_symlink_if_exists(&source_kind)?;
+        let source_root = source_kind.join(workspace_name);
+        if !source_root.is_dir() {
+            continue;
+        }
+        reject_symlink_if_exists(&source_root)?;
+        let target_kind = target_account_root.join(kind);
+        reject_symlink_if_exists(&target_kind)?;
+        let target_root = target_kind.join(workspace_name);
+        reject_symlink_if_exists(&target_root)?;
+        if !target_root.exists() {
+            copy_dir_atomic(&source_root, &target_root)?;
+            continue;
+        }
+        if !target_root.is_dir() {
+            continue;
+        }
+        let entries = fs::read_dir(&source_root).map_err(|error| {
+            format!(
+                "读取 CodeBuddy 辅助工作区目录失败: path={}, error={}",
+                source_root.display(),
+                error
+            )
+        })?;
+        for entry in entries {
+            let entry =
+                entry.map_err(|error| format!("读取 CodeBuddy 辅助工作区条目失败: {}", error))?;
+            let name = entry.file_name();
+            if name
+                .to_str()
+                .is_some_and(|key| known_conversation_ids.contains(key))
+            {
+                continue;
+            }
+            let source_entry = entry.path();
+            let source_meta = fs::symlink_metadata(&source_entry).map_err(|error| {
+                format!("读取 CodeBuddy 辅助工作区属性失败: {}", error)
+            })?;
+            if source_meta.file_type().is_symlink() {
+                continue;
+            }
+            let target_entry = target_root.join(&name);
+            reject_symlink_if_exists(&target_entry)?;
+            if source_meta.is_dir() {
+                if !target_entry.exists() {
+                    copy_dir_atomic(&source_entry, &target_entry)?;
+                } else if target_entry.is_dir()
+                    && matches!(
+                        (
+                            latest_path_mtime(&source_entry),
+                            latest_path_mtime(&target_entry)
+                        ),
+                        (Some(src), Some(dst)) if src > dst
+                    )
+                {
+                    let backup = backup_root
+                        .join("auxiliary-workspace")
+                        .join(kind)
+                        .join(&name);
+                    if !backup.exists() {
+                        copy_dir_recursive(&target_entry, &backup)?;
+                    }
+                    replace_dir_atomic(&source_entry, &target_entry)?;
+                }
+            } else if source_meta.is_file() {
+                let should_copy = if !target_entry.exists() {
+                    true
+                } else if target_entry.is_file() {
+                    matches!(
+                        (
+                            latest_path_mtime(&source_entry),
+                            latest_path_mtime(&target_entry)
+                        ),
+                        (Some(src), Some(dst)) if src > dst
+                    )
+                } else {
+                    false
+                };
+                if should_copy {
+                    if target_entry.is_file() {
+                        let backup = backup_root
+                            .join("auxiliary-workspace")
+                            .join(kind)
+                            .join(&name);
+                        if let Some(parent) = backup.parent() {
+                            fs::create_dir_all(parent).map_err(|error| {
+                                format!("创建 CodeBuddy 辅助工作区备份目录失败: {}", error)
+                            })?;
+                        }
+                        if !backup.exists() {
+                            fs::copy(&target_entry, &backup).map_err(|error| {
+                                format!("备份 CodeBuddy 辅助工作区文件失败: {}", error)
+                            })?;
+                        }
+                    }
+                    let bytes = fs::read(&source_entry).map_err(|error| {
+                        format!("读取 CodeBuddy 辅助工作区文件失败: {}", error)
+                    })?;
+                    atomic_write::write_bytes_atomic(&target_entry, &bytes)?;
+                }
+            }
         }
     }
     Ok(())
@@ -751,24 +1020,22 @@ fn copy_auxiliary_conversation(
     replace: bool,
     backup_root: &Path,
 ) -> Result<(), String> {
-    for kind in [
-        "check-point",
-        "file-tree",
-        "plan-task",
-        "genie-cache",
-        "connectors",
-    ] {
-        let source = source_account_root
-            .join(kind)
-            .join(workspace_name)
-            .join(conversation_id);
+    for kind in AUXILIARY_WORKSPACE_KINDS {
+        let source_kind = source_account_root.join(kind);
+        reject_symlink_if_exists(&source_kind)?;
+        let source_workspace = source_kind.join(workspace_name);
+        reject_symlink_if_exists(&source_workspace)?;
+        let source = source_workspace.join(conversation_id);
         if !source.is_dir() {
             continue;
         }
-        let target = target_account_root
-            .join(kind)
-            .join(workspace_name)
-            .join(conversation_id);
+        reject_symlink_if_exists(&source)?;
+        let target_kind = target_account_root.join(kind);
+        reject_symlink_if_exists(&target_kind)?;
+        let target_workspace = target_kind.join(workspace_name);
+        reject_symlink_if_exists(&target_workspace)?;
+        let target = target_workspace.join(conversation_id);
+        reject_symlink_if_exists(&target)?;
         if replace && target.exists() {
             let backup = backup_root
                 .join("auxiliary")
@@ -786,8 +1053,22 @@ fn copy_auxiliary_conversation(
 }
 
 fn copy_dir_atomic(source: &Path, target: &Path) -> Result<(), String> {
-    if target.exists() {
-        return Ok(());
+    match fs::symlink_metadata(target) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            return Err(format!(
+                "拒绝通过符号链接读写 CodeBuddy 会话: {}",
+                target.display()
+            ));
+        }
+        Ok(_) => return Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(format!(
+                "读取 CodeBuddy 会话路径属性失败: path={}, error={}",
+                target.display(),
+                error
+            ));
+        }
     }
     let parent = target
         .parent()
@@ -830,21 +1111,25 @@ fn replace_dir_atomic(source: &Path, target: &Path) -> Result<(), String> {
         std::process::id(),
         operation_id()
     ));
-    copy_dir_recursive(source, &temp)?;
+    if let Err(error) = copy_dir_recursive(source, &temp) {
+        let _ = fs::remove_dir_all(&temp);
+        return Err(error);
+    }
     let old = parent.join(format!(
         ".cockpit-session-old-{}-{}",
         std::process::id(),
         operation_id()
     ));
     if target.exists() {
-        fs::rename(target, &old).map_err(|error| {
-            format!(
+        if let Err(error) = fs::rename(target, &old) {
+            let _ = fs::remove_dir_all(&temp);
+            return Err(format!(
                 "暂存旧 CodeBuddy 会话目录失败: from={}, to={}, error={}",
                 target.display(),
                 old.display(),
                 error
-            )
-        })?;
+            ));
+        }
     }
     if let Err(error) = fs::rename(&temp, target) {
         let _ = fs::remove_dir_all(&temp);
@@ -912,7 +1197,51 @@ fn copy_dir_recursive(source: &Path, target: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn remap_session_database_user_id(
+fn sqlite_sidecar_path(db_path: &Path, suffix: &str) -> PathBuf {
+    if suffix.is_empty() {
+        db_path.to_path_buf()
+    } else {
+        let mut path = db_path.as_os_str().to_os_string();
+        path.push(suffix);
+        PathBuf::from(path)
+    }
+}
+
+fn backup_sqlite_database(db_path: &Path, backup_root: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut copied = Vec::new();
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        let source = sqlite_sidecar_path(db_path, suffix);
+        reject_symlink_if_exists(&source)?;
+        if !source.is_file() {
+            continue;
+        }
+        let file_name = source
+            .file_name()
+            .ok_or_else(|| format!("无法解析 CodeBuddy 数据库文件名: {}", source.display()))?;
+        let destination = backup_root.join(file_name);
+        fs::copy(&source, &destination).map_err(|error| {
+            format!(
+                "备份 CodeBuddy 会话数据库失败: path={}, error={}",
+                source.display(),
+                error
+            )
+        })?;
+        copied.push(destination);
+    }
+    Ok(copied)
+}
+
+fn cleanup_sqlite_backup(copied: &[PathBuf], backup_root: &Path, backup_existed: bool) {
+    for path in copied {
+        let _ = fs::remove_file(path);
+    }
+    if !backup_existed {
+        let _ = fs::remove_dir(backup_root);
+    }
+}
+
+#[cfg(test)]
+fn remap_session_database_user_id(
     db_path: &Path,
     source_uid: &str,
     target_uid: &str,
@@ -921,7 +1250,7 @@ pub(crate) fn remap_session_database_user_id(
     remap_session_database_rows(db_path, source_uid, target_uid, backup_root, None)
 }
 
-fn remap_session_database_rows(
+pub(crate) fn remap_session_database_rows(
     db_path: &Path,
     source_uid: &str,
     target_uid: &str,
@@ -932,6 +1261,24 @@ fn remap_session_database_rows(
         return Ok(0);
     }
     reject_symlink_if_exists(db_path)?;
+    let backup_existed = backup_root.exists();
+    fs::create_dir_all(backup_root).map_err(|error| {
+        format!(
+            "创建 CodeBuddy 会话数据库备份目录失败: path={}, error={}",
+            backup_root.display(),
+            error
+        )
+    })?;
+    let copied_backup = match backup_sqlite_database(db_path, backup_root) {
+        Ok(copied) => copied,
+        Err(error) => {
+            if !backup_existed {
+                let _ = fs::remove_dir(backup_root);
+            }
+            return Err(error);
+        }
+    };
+
     let mut connection = Connection::open(db_path).map_err(|error| {
         format!(
             "打开 CodeBuddy 会话数据库失败: path={}, error={}",
@@ -943,19 +1290,31 @@ fn remap_session_database_rows(
         .busy_timeout(Duration::from_secs(5))
         .map_err(|error| format!("设置 CodeBuddy 会话数据库超时失败: {}", error))?;
 
+    let transaction = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|error| format!("开启 CodeBuddy 会话数据库事务失败: {}", error))?;
     let mut updates = Vec::new();
     {
-        let mut statement = connection
+        let mut statement = transaction
             .prepare("SELECT key, value FROM ItemTable WHERE key LIKE 'session:%'")
             .map_err(|error| format!("读取 CodeBuddy 会话数据库失败: {}", error))?;
         let rows = statement
             .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                let raw_value = match row.get_ref(1)? {
+                    ValueRef::Text(bytes) | ValueRef::Blob(bytes) => {
+                        std::str::from_utf8(bytes).ok().map(str::to_owned)
+                    }
+                    _ => None,
+                };
+                Ok((row.get::<_, String>(0)?, raw_value))
             })
             .map_err(|error| format!("查询 CodeBuddy 会话数据库失败: {}", error))?;
         for row in rows {
-            let (key, raw_value) =
-                row.map_err(|error| format!("读取 CodeBuddy 会话记录失败: {}", error))?;
+            let (key, Some(raw_value)) =
+                row.map_err(|error| format!("读取 CodeBuddy 会话记录失败: {}", error))?
+            else {
+                continue;
+            };
             let Ok(mut value) = serde_json::from_str::<Value>(&raw_value) else {
                 continue;
             };
@@ -980,27 +1339,12 @@ fn remap_session_database_rows(
         }
     }
     if updates.is_empty() {
+        drop(transaction);
+        drop(connection);
+        cleanup_sqlite_backup(&copied_backup, backup_root, backup_existed);
         return Ok(0);
     }
 
-    fs::create_dir_all(backup_root).map_err(|error| {
-        format!(
-            "创建 CodeBuddy 会话数据库备份目录失败: path={}, error={}",
-            backup_root.display(),
-            error
-        )
-    })?;
-    fs::copy(db_path, backup_root.join("codebuddy-sessions.vscdb")).map_err(|error| {
-        format!(
-            "备份 CodeBuddy 会话数据库失败: path={}, error={}",
-            db_path.display(),
-            error
-        )
-    })?;
-
-    let transaction = connection
-        .transaction()
-        .map_err(|error| format!("开启 CodeBuddy 会话数据库事务失败: {}", error))?;
     for (key, value) in &updates {
         transaction
             .execute(
@@ -1435,5 +1779,174 @@ mod tests {
             Some("")
         );
         assert!(temp.0.join("backup/codebuddy-sessions.vscdb").is_file());
+    }
+
+    #[test]
+    fn reusing_account_a_after_b_updates_equal_timestamp_numeric_recent_and_aux_workspace_files() {
+        let temp = TestDir::new();
+        let account_a = temp.0.join("account-a");
+        let account_b = temp.0.join("account-b");
+        let ws_a = account_a.join("history/workspace");
+        let ws_b = account_b.join("history/workspace");
+        let day28 = "2026-09-28T00:00:00Z";
+
+        // Day 28 on account A: existing conversation + workspace-level auxiliary state.
+        write_workspace(
+            &ws_a,
+            vec![
+                conversation("shared-same-ts", day28),
+                conversation("numeric-recent", day28),
+            ],
+            "shared-same-ts",
+        );
+        write_conversation(&ws_a, "shared-same-ts", "day-28-body");
+        write_conversation(&ws_a, "numeric-recent", "day-28-numeric");
+        fs::write(
+            ws_a.join("recent.json"),
+            serde_json::json!({ "numeric-recent": 1790553600000i64 }).to_string(),
+        )
+        .unwrap();
+        fs::create_dir_all(account_a.join("file-tree/workspace")).unwrap();
+        fs::write(
+            account_a.join("file-tree/workspace/tree-state.json"),
+            r#"{"workspace":"day-28"}"#,
+        )
+        .unwrap();
+
+        // Ensure Day-29 files written by B have strictly newer filesystem mtime.
+        std::thread::sleep(Duration::from_millis(30));
+
+        // Day 29 on account B:
+        // - `shared-same-ts` has unchanged index.json lastMessageAt, but newer body on disk.
+        // - `numeric-recent` has numeric ms timestamp in recent.json (newer than Day 28).
+        // - workspace-level auxiliary file updated on Day 29.
+        write_workspace(
+            &ws_b,
+            vec![
+                conversation("shared-same-ts", day28),
+                conversation("numeric-recent", day28),
+            ],
+            "numeric-recent",
+        );
+        write_conversation(&ws_b, "shared-same-ts", "day-29-body");
+        write_conversation(&ws_b, "numeric-recent", "day-29-numeric");
+        fs::write(
+            ws_b.join("recent.json"),
+            serde_json::json!({ "numeric-recent": 1790640000000i64 }).to_string(),
+        )
+        .unwrap();
+        fs::create_dir_all(account_b.join("file-tree/workspace")).unwrap();
+        fs::write(
+            account_b.join("file-tree/workspace/tree-state.json"),
+            r#"{"workspace":"day-29"}"#,
+        )
+        .unwrap();
+
+        // Day 30 switch B -> A (reusing account A).
+        let backup = temp.0.join("backup");
+        let report = merge_workspace_history(
+            &ws_b,
+            &ws_a,
+            &account_b,
+            &account_a,
+            std::ffi::OsStr::new("workspace"),
+            &backup,
+            None,
+        )
+        .unwrap();
+        assert_eq!(report.replaced_conversations, 2);
+        assert_eq!(
+            fs::read_to_string(ws_a.join("shared-same-ts/messages/message.json")).unwrap(),
+            "day-29-body"
+        );
+        assert_eq!(
+            fs::read_to_string(ws_a.join("numeric-recent/messages/message.json")).unwrap(),
+            "day-29-numeric"
+        );
+        assert_eq!(
+            fs::read_to_string(account_a.join("file-tree/workspace/tree-state.json")).unwrap(),
+            r#"{"workspace":"day-29"}"#
+        );
+        assert_eq!(
+            fs::read_to_string(backup.join("auxiliary-workspace/file-tree/tree-state.json"))
+                .unwrap(),
+            r#"{"workspace":"day-28"}"#
+        );
+        let merged = read_workspace_index(&ws_a.join("index.json"), true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(merged["current"], "numeric-recent");
+
+        // Immediate repeat merge must remain idempotent.
+        let retry = merge_workspace_history(
+            &ws_b,
+            &ws_a,
+            &account_b,
+            &account_a,
+            std::ffi::OsStr::new("workspace"),
+            &temp.0.join("backup-retry"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(retry, CodebuddySessionTransferReport::default());
+    }
+
+    #[test]
+    fn validate_conversation_id_rejects_unsafe_segments() {
+        for bad in ["", " ", " a", ".", "..", "a/b", "a\\b", "a..b", "a\0b"] {
+            assert!(
+                validate_conversation_id(bad).is_err(),
+                "conversation id should be rejected: {bad:?}"
+            );
+        }
+        #[cfg(target_os = "windows")]
+        assert!(validate_conversation_id("C:foo").is_err());
+        assert!(validate_conversation_id("conv-123_abc").is_ok());
+    }
+
+    #[test]
+    fn remaps_utf8_blob_session_rows_and_handles_missing_target_index() {
+        let temp = TestDir::new();
+        let db_path = temp.0.join("codebuddy-sessions.vscdb");
+        let connection = Connection::open(&db_path).unwrap();
+        connection
+            .execute(
+                "CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)",
+                [],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO ItemTable (key, value) VALUES (?1, ?2)",
+                rusqlite::params![
+                    "session:blob",
+                    br#"{"conversationId":"blob-1","userId":"source"}"#.as_slice()
+                ],
+            )
+            .unwrap();
+        drop(connection);
+
+        let updated =
+            remap_session_database_user_id(&db_path, "source", "target", &temp.0.join("backup"))
+                .unwrap();
+        assert_eq!(updated, 1);
+
+        let ws_src = temp.0.join("src-ws");
+        let ws_dst = temp.0.join("dst-ws");
+        fs::create_dir_all(&ws_dst).unwrap();
+        write_workspace(&ws_src, vec![conversation("c1", "2026-09-28T00:00:00Z")], "c1");
+        write_conversation(&ws_src, "c1", "hello");
+        let report = merge_workspace_history(
+            &ws_src,
+            &ws_dst,
+            &temp.0.join("acc-src"),
+            &temp.0.join("acc-dst"),
+            std::ffi::OsStr::new("ws"),
+            &temp.0.join("ws-backup"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(report.added_conversations, 1);
+        assert!(ws_dst.join("index.json").is_file());
     }
 }

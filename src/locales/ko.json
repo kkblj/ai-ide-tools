@@ -854,7 +854,8 @@
     "openrouter": "OpenRouter",
     "opencode": "OpenCode",
     "usageStats": "사용량 통계",
-    "deepseek": "DeepSeek"
+    "deepseek": "DeepSeek",
+    "doubao": "더우바오 (Doubao)"
   },
   "sponsors": {
     "pageTitle": "스폰서",
@@ -1972,6 +1973,7 @@
       "description": "앱 배경만 변경합니다. 계정 카드와 컨트롤 모양은 유지됩니다.",
       "presets": "배경 프리셋",
       "default": "기본",
+      "plain": "단색",
       "mist": "안개",
       "forest": "숲",
       "dusk": "황혼",
@@ -2102,7 +2104,8 @@
     "filter": {
       "all": "전체 ({{count}})",
       "pro": "프로({{count}})",
-      "ultra": "울트라({{count}})"
+      "ultra": "울트라({{count}})",
+      "abnormal": "이상"
     },
     "filters": {
       "all": "전체"
@@ -2209,8 +2212,11 @@
     "defaultGroup": "기본 그룹",
     "actions": {
       "viewDetails": "상세 보기",
+      "detailsShort": "상세",
+      "moreShort": "더보기",
       "viewError": "오류 보기",
       "switch": "계정 전환",
+      "switchShort": "전환",
       "switchTo": "이 계정으로 전환",
       "delete": "삭제",
       "deleteSelected": "선택 항목 삭제",
@@ -2354,6 +2360,14 @@
     "exportError": "내보내기 실패: {{error}}",
     "exportModal": {
       "title": "JSON 내보내기"
+    },
+    "exportFormat": {
+      "label": "내보내기 형식",
+      "json": "JSON 형식",
+      "rt": "RT 토큰 (.txt)",
+      "rtSummary": "총 {{count}}개의 RT(줄당 1개)를 바로 복사하거나 .txt 파일로 저장할 수 있습니다.",
+      "rtSummaryWithSkipped": "{{count}}개의 RT(줄당 1개, .txt)를 추출했으며 Refresh Token이 없는 계정 {{skipped}}개를 건너뛰었습니다.",
+      "rtEmpty": "선택한 계정에 유효한 Refresh Token이 없어(예: 인증 대기 계정) RT 내보내기 내용을 생성할 수 없습니다."
     },
     "importJsonFailed": "JSON 가져오기 실패: {{error}}",
     "importJsonHint": "이 도구에서 내보낸 Qoder JSON 파일을 가져옵니다.",
@@ -10365,6 +10379,117 @@
       "fromFileDesc": "내보낸 DeepSeek JSON 백업 또는 api_key / token 필드가 포함된 JSON 파일 선택",
       "emptyJson": "JSON 내용을 붙여넣으세요",
       "importingJson": "DeepSeek JSON 계정을 가져오는 중..."
+    }
+  },
+  "doubao": {
+    "addAccount": "Doubao 계정 추가",
+    "quickLogin": "새 창 로그인",
+    "quickLoginTooltip": "격리 프로필을 생성하고 Doubao 로그인 창을 바로 엽니다",
+    "syncAllTooltip": "실행 중인 창의 로그인 상태 동기화",
+    "search": "계정 이름, UID, 메모 또는 태그 검색...",
+    "flowNotice": {
+      "title": "Doubao 멀티 계정 격리 로그인 안내 (클릭하여 펼치기/접기)",
+      "desc": "각 Doubao 계정에 물리적으로 분리된 브라우저 환경(독립 쿠키 및 저장소)을 할당하여 여러 계정 창을 동시에 열어도 충돌하지 않습니다.",
+      "entryLabel": "기본 진입 주소:"
+    },
+    "sessions": {
+      "runningCount": "현재 {{count}}개의 Doubao 독립 창이 실행 중입니다",
+      "closeAll": "모든 창 닫기"
+    },
+    "filter": {
+      "label": "상태 필터",
+      "all": "전체 계정",
+      "loggedIn": "로그인됨",
+      "pending": "로그인 대기",
+      "running": "창 실행 중",
+      "allTags": "전체 태그"
+    },
+    "sort": {
+      "label": "정렬",
+      "createdAt": "생성 시간순",
+      "lastLoginAt": "최근 로그인순"
+    },
+    "status": {
+      "loggedIn": "로그인됨",
+      "pending": "로그인 대기",
+      "expired": "세션 만료",
+      "running": "실행 중"
+    },
+    "card": {
+      "sessionLabel": "세션 자격 증명",
+      "notLoggedIn": "아직 로그인하지 않음",
+      "cookies": "저장된 쿠키",
+      "lastLogin": "최근 로그인"
+    },
+    "table": {
+      "account": "계정",
+      "status": "로그인 상태",
+      "session": "세션 자격 증명",
+      "lastLogin": "최근 로그인"
+    },
+    "actions": {
+      "focusWindow": "창 포커스",
+      "openChat": "Doubao 열기",
+      "loginWindow": "Doubao 로그인",
+      "syncSession": "로그인 상태 동기화",
+      "closeWindow": "창 닫기",
+      "editProfile": "이름 변경 / 메모 편집",
+      "resetSession": "격리 세션 초기화"
+    },
+    "empty": {
+      "title": "등록된 Doubao 계정이 없습니다",
+      "filtered": "현재 필터와 일치하는 계정이 없습니다",
+      "desc": "각 계정마다 독립된 Doubao 로그인 환경을 만들어 쿠키 충돌 없이 여러 계정을 동시에 사용할 수 있으며 Cookie / SessionID 가져오기도 지원합니다.",
+      "quickLoginBtn": "독립 창으로 Doubao 로그인"
+    },
+    "tabs": {
+      "webview": "독립 창 로그인",
+      "cookie": "Cookie / SessionID 가져오기",
+      "import": "JSON 가져오기"
+    },
+    "add": {
+      "webviewDesc": "새 계정용 격리 브라우저 프로필을 만들고 Doubao 페이지를 바로 엽니다. 창에서 로그인을 완료하면 상태가 자동 동기화됩니다.",
+      "labelField": "계정 이름 (선택)",
+      "labelPlaceholder": "예: 메인 / 업무용",
+      "noteField": "메모 (선택)",
+      "notePlaceholder": "용도 또는 참고 사항 입력",
+      "openLoginBtn": "생성 후 Doubao 로그인 창 열기",
+      "creatingWindow": "독립 계정을 생성하고 Doubao 창을 여는 중..."
+    },
+    "cookie": {
+      "desc": "브라우저에서 내보낸 Doubao Cookie(sessionid 포함), Cookie JSON 배열 또는 줄당 하나의 sessionid를 붙여넣어 일괄 가져올 수 있습니다.",
+      "inputLabel": "Cookie / SessionID 입력",
+      "detectedCount": "{{count}}개 자격 증명 감지됨",
+      "detectedEmpty": "sessionid 입력 대기 중...",
+      "placeholder": "sessionid=xxxx; uid_tt=xxxx(줄당 하나) 또는 Cookie JSON 배열 붙여넣기",
+      "invalid": "유효한 sessionid 또는 Doubao Cookie를 찾지 못했습니다.",
+      "importing": "{{count}}개의 Doubao 계정 가져오는 중...",
+      "success": "{{count}}개의 Doubao 계정을 가져왔습니다",
+      "partial": "가져오기 완료: 성공 {{success}}개, 실패 {{fail}}개",
+      "importBtn": "계정 가져오기",
+      "batchImportBtn": "일괄 가져오기 ({{count}})"
+    },
+    "import": {
+      "desc": "이 앱에서 내보낸 Doubao JSON 백업 파일로 여러 계정을 복원합니다.",
+      "placeholder": "Doubao 계정 JSON 배열 붙여넣기..."
+    },
+    "edit": {
+      "title": "Doubao 계정 편집",
+      "label": "계정 이름",
+      "nickname": "닉네임 / 전화번호 (선택)",
+      "note": "메모"
+    },
+    "reset": {
+      "title": "격리 세션 초기화",
+      "confirm": "\"{{name}}\"의 독립 브라우저 쿠키와 캐시를 지우시겠습니까? 계정 카드는 유지되며 다음에 다시 로그인할 수 있습니다."
+    },
+    "messages": {
+      "openFailed": "Doubao 독립 창 열기 실패: {{error}}",
+      "windowOpened": "\"{{name}}\"의 독립 로그인 창을 열었습니다. 창 안에서 로그인을 완료해 주세요.",
+      "syncLoggedIn": "\"{{name}}\" 로그인이 감지되었습니다(쿠키 암호화 저장 완료).",
+      "syncPending": "\"{{name}}\"의 로그인 상태가 아직 감지되지 않았습니다. 열린 창에서 먼저 로그인해 주세요.",
+      "syncedAll": "실행 중인 Doubao 창 {{count}}개의 상태를 동기화했습니다.",
+      "sessionReset": "\"{{name}}\"의 격리 세션 캐시를 초기화했습니다."
     }
   }
 }

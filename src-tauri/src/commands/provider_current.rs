@@ -51,6 +51,10 @@ fn resolve_provider_current_account_id(platform: &str) -> Result<Option<String>,
             let accounts = crate::modules::deepseek_account::list_accounts();
             Ok(crate::modules::deepseek_account::resolve_current_account_id(&accounts))
         }
+        "doubao" => {
+            let accounts = crate::modules::doubao_account::list_accounts();
+            Ok(crate::modules::doubao_account::resolve_current_account_id(&accounts))
+        }
         "github_copilot" | "github-copilot" | "ghcp" => {
             let accounts = crate::modules::github_copilot_account::list_accounts();
             Ok(crate::modules::github_copilot_account::resolve_current_account_id(&accounts))
@@ -179,6 +183,8 @@ mod tests {
             "trae_solo_cn",
             "workbuddy",
             "minimaxcode",
+            "deepseek",
+            "doubao",
             "github_copilot",
             "github-copilot",
             "ghcp",

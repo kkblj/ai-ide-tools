@@ -12,7 +12,41 @@ use crate::modules::{codex_account, codex_oauth, codex_quota, logger};
 
 const HOUR: i64 = 3600;
 const INDEX_INTERVAL: i64 = 30;
+const MIN_RETRY_DELAY_SECONDS: i64 = 60;
 const REQUEST_SPACING: Duration = Duration::from_secs(3);
+
+fn retry_delay_seconds(consecutive_failures: u32) -> i64 {
+    match consecutive_failures {
+        0 | 1 => 300,
+        2 => 900,
+        _ => HOUR,
+    }
+}
+
+fn next_retry_timestamp(now: i64, consecutive_failures: u32, hinted_retry_at: Option<i64>) -> i64 {
+    let backoff_at = now + retry_delay_seconds(consecutive_failures);
+    if consecutive_failures <= 1 {
+        if let Some(hint) = hinted_retry_at {
+            return hint.min(backoff_at).max(now + MIN_RETRY_DELAY_SECONDS);
+        }
+    }
+    backoff_at
+}
+
+fn resolve_scheduled_due(
+    phase: i64,
+    now: i64,
+    last_hour: Option<i64>,
+    pending_due: Option<i64>,
+    retry_due: Option<i64>,
+) -> i64 {
+    if let Some(retry_at) = retry_due {
+        return retry_at;
+    }
+    pending_due
+        .filter(|due| due.rem_euclid(HOUR) == phase)
+        .unwrap_or_else(|| next_slot(phase, now, last_hour))
+}
 
 static ACCOUNT_GATES: LazyLock<Mutex<HashMap<String, Weak<AsyncMutex<()>>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -116,6 +150,8 @@ pub(crate) async fn run() {
     let mut reload_at = chrono::Utc::now().timestamp() + 1;
     let mut next_request = tokio::time::Instant::now();
     let mut last_hours = HashMap::new();
+    let mut retry_attempts: HashMap<String, u32> = HashMap::new();
+    let mut retry_due_at: HashMap<String, i64> = HashMap::new();
     let mut schedule: BinaryHeap<Reverse<(i64, String)>> = BinaryHeap::new();
 
     loop {
@@ -129,6 +165,12 @@ pub(crate) async fn run() {
             last_hours.retain(|_, hour| *hour >= now.div_euclid(HOUR) - 1);
             match tokio::task::spawn_blocking(read_index).await {
                 Ok(Ok(accounts)) => {
+                    let active_ids: std::collections::HashSet<&str> = accounts
+                        .iter()
+                        .map(|account| account.id.as_str())
+                        .collect();
+                    retry_attempts.retain(|id, _| active_ids.contains(id.as_str()));
+                    retry_due_at.retain(|id, _| active_ids.contains(id.as_str()));
                     let pending: HashMap<_, _> = schedule
                         .drain()
                         .map(|Reverse((due, id))| (id, due))
@@ -138,14 +180,14 @@ pub(crate) async fn run() {
                         .map(|account| {
                             let phase =
                                 phase(&account.id, account.subscription_active_until.as_deref());
-                            // Keep an unchanged slot even if a collision delayed it across an hour.
-                            let due = pending
-                                .get(&account.id)
-                                .copied()
-                                .filter(|due| due.rem_euclid(HOUR) == phase)
-                                .unwrap_or_else(|| {
-                                    next_slot(phase, now, last_hours.get(&account.id).copied())
-                                });
+                            // 失败快速重试窗口优先于整点槽位，避免每 30 秒重载索引把 5 分钟重试冲回下一小时。
+                            let due = resolve_scheduled_due(
+                                phase,
+                                now,
+                                last_hours.get(&account.id).copied(),
+                                pending.get(&account.id).copied(),
+                                retry_due_at.get(&account.id).copied(),
+                            );
                             Reverse((due, account.id))
                         })
                         .collect();
@@ -164,23 +206,45 @@ pub(crate) async fn run() {
                 let Some(Reverse((due, id))) = schedule.pop() else {
                     continue;
                 };
+                let is_retry = retry_due_at.remove(&id).is_some();
                 let hour = now.div_euclid(HOUR);
-                if last_hours.insert(id.clone(), hour) == Some(hour) {
+                if !is_retry && last_hours.get(&id).copied() == Some(hour) {
                     continue;
                 }
                 let result = refresh_due_account(&id, due).await;
-                let next_phase = result
-                    .as_ref()
-                    .ok()
-                    .copied()
-                    .flatten()
-                    .unwrap_or_else(|| due.rem_euclid(HOUR));
-                schedule.push(Reverse(((hour + 1) * HOUR + next_phase, id.clone())));
+                match &result {
+                    Ok(Some(new_phase)) => {
+                        retry_attempts.remove(&id);
+                        last_hours.insert(id.clone(), hour);
+                        schedule.push(Reverse(((hour + 1) * HOUR + *new_phase, id.clone())));
+                    }
+                    Ok(None) => {
+                        last_hours.insert(id.clone(), hour);
+                        schedule.push(Reverse(((hour + 1) * HOUR + due.rem_euclid(HOUR), id.clone())));
+                    }
+                    Err(error) => {
+                        let failures = retry_attempts.entry(id.clone()).or_insert(0);
+                        *failures = failures.saturating_add(1);
+                        let lookup_id = id.clone();
+                        let hinted = tokio::task::spawn_blocking(move || {
+                            codex_account::load_account(&lookup_id)
+                                .and_then(|account| account.subscription_query_next_retry_at)
+                        })
+                        .await
+                        .ok()
+                        .flatten();
+                        let next_due = next_retry_timestamp(now, *failures, hinted);
+                        retry_due_at.insert(id.clone(), next_due);
+                        schedule.push(Reverse((next_due, id.clone())));
+                        logger::log_warn(&format!(
+                            "[Codex Subscription] {id}: {error} (将于 {}s 后第 {} 次重试)",
+                            (next_due - now).max(0),
+                            *failures
+                        ));
+                    }
+                }
                 if !matches!(result, Ok(None)) {
                     next_request = tokio::time::Instant::now() + REQUEST_SPACING;
-                }
-                if let Err(error) = result {
-                    logger::log_warn(&format!("[Codex Subscription] {id}: {error}"));
                 }
                 continue;
             }
@@ -249,5 +313,20 @@ mod tests {
     fn renewal_changes_the_phase_from_the_next_hour() {
         assert_eq!(next_slot(3590, HOUR + 1426, Some(1)), 2 * HOUR + 3590);
         assert_eq!(next_slot(15, HOUR + 1426, Some(1)), 2 * HOUR + 15);
+    }
+
+    #[test]
+    fn failed_subscription_refresh_uses_fast_exponential_backoff_preserved_across_reload() {
+        let now = 10_000;
+        assert_eq!(next_retry_timestamp(now, 1, None), now + 300);
+        assert_eq!(next_retry_timestamp(now, 1, Some(now + 60)), now + 60);
+        assert_eq!(next_retry_timestamp(now, 1, Some(now + 10)), now + 60);
+        assert_eq!(next_retry_timestamp(now, 2, Some(now + 60)), now + 900);
+        assert_eq!(next_retry_timestamp(now, 3, None), now + HOUR);
+        // 索引重载时保留尚未到期的快速重试槽位，不被整点 phase 覆盖。
+        assert_eq!(
+            resolve_scheduled_due(123, now + 30, Some(now.div_euclid(HOUR)), None, Some(now + 300)),
+            now + 300
+        );
     }
 }

@@ -1907,7 +1907,20 @@ pub fn resolve_codex_pid_from_entries(
     entries: &[(u32, Option<String>)],
 ) -> Option<u32> {
     let (target, allow_none_for_target) = resolve_codex_windows_target_and_fallback(codex_home)?;
-    let matches = collect_matching_pids_by_user_data_dir(entries, &target, allow_none_for_target);
+    let mut matches =
+        collect_matching_pids_by_user_data_dir(entries, &target, allow_none_for_target);
+    if codex_home.is_none() {
+        for (pid, dir) in entries {
+            if dir.as_deref().is_some_and(|value| {
+                crate::modules::codex_instance::is_default_account_app_user_data_dir(Path::new(
+                    value,
+                ))
+            }) && !matches.contains(pid)
+            {
+                matches.push(*pid);
+            }
+        }
+    }
 
     if let Some(pid) = last_pid {
         if is_pid_running(pid) && matches.contains(&pid) {

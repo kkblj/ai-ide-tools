@@ -2333,6 +2333,7 @@ async fn save_codex_oauth_tokens(
     tokens: CodexTokens,
     reauth_account_id: Option<&str>,
     proxy_url: Option<String>,
+    client_stable_id: Option<String>,
 ) -> Result<CodexAccount, String> {
     let reauth_target = reauth_account_id.and_then(|value| {
         let trimmed = value.trim();
@@ -2357,6 +2358,9 @@ async fn save_codex_oauth_tokens(
     } else {
         codex_account::upsert_account(tokens)?
     };
+    if let Some(stable_id) = client_stable_id.as_deref() {
+        codex_oauth::bind_account_stable_id(&account.id, stable_id);
+    }
 
     // 旧官方客户端可能仍持有同一账号的旧 auth.json。普通新增授权使用刚落库的
     // 凭据直接查询配额，避免 live authority 把新 Token 覆盖回旧 Token；重新授权
@@ -2465,7 +2469,13 @@ pub async fn codex_oauth_login_completed(
             return Err(e);
         }
     };
-    let account = save_codex_oauth_tokens(completion.tokens, reauth_account_id.as_deref(), completion.proxy_url).await?;
+    let account = save_codex_oauth_tokens(
+        completion.tokens,
+        reauth_account_id.as_deref(),
+        completion.proxy_url,
+        completion.client_stable_id,
+    )
+    .await?;
     logger::log_info(&format!(
         "Codex OAuth completed 命令成功: login_id={}, duration_ms={}, account_id={}, account_email={}",
         login_id,

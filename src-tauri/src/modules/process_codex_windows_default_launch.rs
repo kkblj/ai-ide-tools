@@ -121,6 +121,7 @@ fn start_windows_codex_default(
     fast_after_close: bool,
     launch_proxy: &CodexLaunchProxy,
     prepared_home: Option<&Path>,
+    account_app_user_data_dir: Option<&Path>,
 ) -> Result<u32, String> {
     let configured = config::get_user_config().codex_app_path;
     let initial = normalize_custom_path(Some(&configured)).map(PathBuf::from);
@@ -129,11 +130,18 @@ fn start_windows_codex_default(
     let codex_home_override =
         codex_default_home_env_override(&default_home_path, standard_home.as_deref());
     let default_home = default_home_path.to_string_lossy();
-    let default_app_dirs = get_default_codex_windows_app_user_data_dirs(&default_home);
+    let mut default_app_dirs = get_default_codex_windows_app_user_data_dirs(&default_home);
+    if let Some(dir) = account_app_user_data_dir {
+        let normalized = normalize_path_for_compare(&dir.to_string_lossy());
+        if !normalized.is_empty() {
+            default_app_dirs.insert(normalized);
+        }
+    }
     crate::modules::logger::log_info(&format!(
-        "[Codex Start] default data directory={}, explicit_home={}",
+        "[Codex Start] default data directory={}, explicit_home={}, isolated_electron_profile={}",
         default_home,
-        codex_home_override.is_some()
+        codex_home_override.is_some(),
+        account_app_user_data_dir.is_some()
     ));
     let (pid, launched_path) = launch_codex_default_with_path_fallback(
         initial,
@@ -150,6 +158,7 @@ fn start_windows_codex_default(
             try_windows_codex_default_path(
                 path,
                 codex_home_override.as_deref(),
+                account_app_user_data_dir,
                 &default_app_dirs,
                 extra_args,
                 fast_after_close,
@@ -168,6 +177,7 @@ fn start_windows_codex_default(
 fn try_windows_codex_default_path(
     selected: &Path,
     codex_home: Option<&str>,
+    account_app_user_data_dir: Option<&Path>,
     default_app_dirs: &HashSet<String>,
     extra_args: &[String],
     fast_after_close: bool,
@@ -228,7 +238,7 @@ fn try_windows_codex_default_path(
                     &package,
                     codex_home,
                     extra_args,
-                    !env.is_empty(),
+                    !env.is_empty() || account_app_user_data_dir.is_some(),
                 )
             })
             .is_some_and(|mut shell| match spawn_command_with_trace(&mut shell) {
@@ -259,8 +269,14 @@ fn try_windows_codex_default_path(
             activate_codex_default_package_with_refresh(
                 package,
                 |package| {
-                    run_codex_package_activation(package, codex_home, None, extra_args, &env)
-                        .map(|pid| receipt_pid = Some(pid))
+                    run_codex_package_activation(
+                        package,
+                        codex_home,
+                        account_app_user_data_dir,
+                        extra_args,
+                        &env,
+                    )
+                    .map(|pid| receipt_pid = Some(pid))
                 },
                 || {
                     query_codex_registered_launch(selected)?
@@ -285,7 +301,12 @@ fn try_windows_codex_default_path(
                 .stderr(Stdio::null());
         }
         // The GUI client needs to spawn its own CLI; keep the existing GUI flags.
-        prepare_codex_windows_default_command(&mut command, extra_args, codex_home);
+        prepare_codex_windows_default_command_with_profile(
+            &mut command,
+            extra_args,
+            codex_home,
+            account_app_user_data_dir,
+        );
         let child = spawn_command_with_trace(&mut command)
             .map_err(|error| NotStarted(format!("启动 Codex 失败: {error}")))?;
         crate::modules::logger::log_info(&format!("[Codex Start] exe launcher pid={}", child.id()));

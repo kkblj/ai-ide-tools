@@ -238,14 +238,16 @@ struct RtImportProgressPayload {
 
 fn mask_refresh_token_preview(token: &str) -> String {
     let trimmed = token.trim();
-    if trimmed.len() <= 16 {
-        return trimmed.to_string();
+    if trimmed.is_empty() {
+        return String::new();
     }
-    format!(
-        "{}...{}",
-        &trimmed[..10],
-        &trimmed[trimmed.len().saturating_sub(4)..]
-    )
+    let chars: Vec<char> = trimmed.chars().collect();
+    if chars.len() <= 16 {
+        return "***".to_string();
+    }
+    let prefix: String = chars[..10].iter().collect();
+    let suffix: String = chars[chars.len() - 4..].iter().collect();
+    format!("{}...{}", prefix, suffix)
 }
 
 async fn add_account_by_refresh_token_inner(

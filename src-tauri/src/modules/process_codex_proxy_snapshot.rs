@@ -9,6 +9,15 @@ pub(crate) type CodexProxyProcessSnapshot = (u32, Option<String>, Vec<std::ffi::
 pub(crate) fn codex_proxy_profile_matches(profile: Option<&str>, target: Option<&str>) -> bool {
     #[cfg(target_os = "windows")]
     {
+        if target.is_none()
+            && profile.is_some_and(|value| {
+                crate::modules::codex_instance::is_default_account_app_user_data_dir(Path::new(
+                    value,
+                ))
+            })
+        {
+            return true;
+        }
         let Some((target, allow_none)) = resolve_codex_windows_target_and_fallback(target) else {
             return false;
         };

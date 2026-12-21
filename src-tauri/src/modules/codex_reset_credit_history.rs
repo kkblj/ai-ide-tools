@@ -49,31 +49,36 @@ pub async fn fetch(account_id: &str, cursor: Option<String>) -> Result<HistoryPa
     if let Some(cursor) = cursor.filter(|cursor| !cursor.is_empty()) {
         url.query_pairs_mut().append_pair("cursor", &cursor);
     }
-    // Same account/proxy/Agent Identity path as reset-credit details. Only refresh
-    // an expired token or an explicit 401, retaining the same pagination cursor.
-    if !account.is_agent_identity_auth()
-        && crate::modules::codex_oauth::is_token_expired(&account.tokens.access_token)
-    {
-        refresh(&mut account).await?;
-    }
+    // Same account/proxy/Agent Identity path as reset-credit details. `prepare_account_for_injection`
+    // has already synced official credentials and performed at most one managed refresh (force=false).
+    // On explicit 401, perform controlled recovery without double-forcing refresh_token rotation.
     match request(&account, url.as_str()).await {
         Err(error) if !account.is_agent_identity_auth() && is_unauthorized_error(&error) => {
-            refresh(&mut account).await?;
-            request(&account, url.as_str()).await
+            match codex_account::recover_account_after_unauthorized(
+                &account.id,
+                account.token_generation,
+                &account.tokens.access_token,
+                "reset history",
+            )
+            .await
+            {
+                Ok(codex_account::CodexUnauthorizedRecovery::Recovered(refreshed)) => {
+                    account = refreshed;
+                    request(&account, url.as_str()).await
+                }
+                Ok(codex_account::CodexUnauthorizedRecovery::DeferredToRunningClient) => {
+                    Err("官方客户端正在接管并轮换登录凭据，请稍后重试".to_string())
+                }
+                Ok(codex_account::CodexUnauthorizedRecovery::Failed(reason))
+                    if !reason.trim().is_empty() =>
+                {
+                    Err(format!("{}（{}）", error, reason))
+                }
+                Ok(codex_account::CodexUnauthorizedRecovery::Failed(_)) | Err(_) => Err(error),
+            }
         }
         result => result,
     }
-}
-
-async fn refresh(account: &mut CodexAccount) -> Result<(), String> {
-    refresh_account_tokens(account, "reset history").await?;
-    sync_subscription_expiry_from_current_id_token(account);
-    let saved = account.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        codex_account::save_account_preserving_egress_proxy(&saved).map(|_| ())
-    })
-    .await
-    .map_err(|error| error.to_string())?
 }
 
 #[cfg(test)]

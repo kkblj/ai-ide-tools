@@ -13,6 +13,7 @@ import { useT3codeAccountStore } from '../stores/useT3codeAccountStore';
 import { useTraeAccountStore } from '../stores/useTraeAccountStore';
 import { useWorkbuddyAccountStore } from '../stores/useWorkbuddyAccountStore';
 import { useMinimaxCodeAccountStore } from '../stores/useMinimaxCodeAccountStore';
+import { useDoubaoAccountStore } from '../stores/useDoubaoAccountStore';
 
 const ALL_STORES = [
   useAccountStore,
@@ -30,6 +31,7 @@ const ALL_STORES = [
   useTraeAccountStore,
   useWorkbuddyAccountStore,
   useMinimaxCodeAccountStore,
+  useDoubaoAccountStore,
 ];
 
 export const globalRenameTag = async (oldTag: string, newTag: string) => {

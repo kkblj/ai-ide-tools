@@ -6,8 +6,14 @@ use crate::modules::codex_pelican::{
 pub async fn pelican_list_platform_models(
     platform: String,
     account_id: Option<String>,
+    force_refresh: Option<bool>,
 ) -> Result<Vec<PelicanModelOption>, String> {
-    crate::modules::pelican_platforms::list_platform_models(&platform, account_id.as_deref()).await
+    crate::modules::pelican_platforms::list_platform_models_with_options(
+        &platform,
+        account_id.as_deref(),
+        force_refresh.unwrap_or(false),
+    )
+    .await
 }
 
 #[tauri::command]

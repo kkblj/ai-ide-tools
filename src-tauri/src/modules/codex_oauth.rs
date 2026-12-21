@@ -4,13 +4,16 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::{ErrorKind, Write};
 use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+#[cfg(windows)]
+use std::time::SystemTime;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 use url::Url;
 use uuid::Uuid;
@@ -29,7 +32,9 @@ const OAUTH_STATE_FILE: &str = "codex_oauth_pending.json";
 const OAUTH_WINDOW_LABEL: &str = "codex-oauth-incognito";
 const OAUTH_TIMEOUT_SECONDS: i64 = 10 * 60;
 const OFFICIAL_HOSTED_AUTH_ENDPOINT: &str = "https://chatgpt.com/codex/desktop-auth";
-const OFFICIAL_CLIENT_IDENTITY_FILE: &str = "codex-official-client-identity.txt";
+const ACCOUNT_CLIENT_IDENTITIES_FILE: &str = "codex-account-client-identities.json";
+#[cfg(windows)]
+const OAUTH_WEBVIEW_STALE_TTL: Duration = Duration::from_secs(2 * 60 * 60);
 const TOKEN_REFRESH_SKEW_SECONDS: i64 = 300;
 pub const ID_TOKEN_REFRESH_LEAD_SECONDS: i64 = 10 * 60;
 const TOKEN_REFRESH_TIMEOUT: Duration = Duration::from_secs(25);
@@ -44,18 +49,36 @@ pub fn get_callback_port() -> u16 {
     OAUTH_CALLBACK_PORT
 }
 
+/// 官方 Codex Desktop 的 User-Agent 形态：`<originator>/<version> (<os> <os_version>; <arch>)`。
+pub(crate) fn codex_desktop_user_agent() -> String {
+    let os_type = match std::env::consts::OS {
+        "macos" => "Mac OS",
+        "windows" => "Windows",
+        "linux" => "Linux",
+        value => value,
+    };
+    let arch = match std::env::consts::ARCH {
+        "aarch64" => "arm64",
+        value => value,
+    };
+    let os_version = sysinfo::System::os_version().unwrap_or_default();
+    let os_label = if os_version.trim().is_empty() {
+        os_type.to_string()
+    } else {
+        format!("{} {}", os_type, os_version.trim())
+    };
+
+    format!(
+        "{}/{version} ({os_label}; {arch})",
+        ORIGINATOR,
+        version = official_client_version()
+    )
+}
+
 fn apply_codex_auth_identity_headers(request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
     request
-        .header(
-            "User-Agent",
-            format!(
-                "{}/{} ({}; {})",
-                ORIGINATOR,
-                env!("CARGO_PKG_VERSION"),
-                std::env::consts::OS,
-                std::env::consts::ARCH
-            ),
-        )
+        .header("Accept", "application/json")
+        .header("User-Agent", codex_desktop_user_agent())
         .header("originator", ORIGINATOR)
 }
 
@@ -132,6 +155,10 @@ struct OAuthState {
     exchange_redirect_uri: Option<String>,
     #[serde(default)]
     proxy_required: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    client_stable_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reauth_account_id: Option<String>,
 }
 
 struct PendingOAuthProxy {
@@ -145,13 +172,14 @@ struct PendingOAuthProxy {
 pub struct CodexOAuthCompletion {
     pub tokens: CodexTokens,
     pub proxy_url: Option<String>,
+    pub client_stable_id: Option<String>,
 }
 
 lazy_static::lazy_static! {
     static ref OAUTH_STATE: Arc<Mutex<Option<OAuthState>>> = Arc::new(Mutex::new(None));
     static ref OAUTH_PROXY: Mutex<Option<PendingOAuthProxy>> = Mutex::new(None);
     static ref COMPLETE_ATTEMPT_SEQ: AtomicU64 = AtomicU64::new(0);
-    static ref OFFICIAL_CLIENT_STABLE_ID: Mutex<Option<String>> = Mutex::new(None);
+    static ref ACCOUNT_CLIENT_STABLE_IDS: Mutex<Option<BTreeMap<String, String>>> = Mutex::new(None);
 }
 static OAUTH_START_GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -526,6 +554,7 @@ async fn poll_device_token(
                     Ok(body) => body,
                     Err(error) => {
                         logger::log_warn(&format!("读取 Codex 设备令牌响应失败: {}", error));
+                        tokio::time::sleep(Duration::from_secs(poll_interval_seconds.max(1))).await;
                         continue;
                     }
                 };
@@ -533,6 +562,7 @@ async fn poll_device_token(
                     Ok(value) => value,
                     Err(error) => {
                         logger::log_warn(&format!("解析 Codex 设备令牌响应失败: {}", error));
+                        tokio::time::sleep(Duration::from_secs(poll_interval_seconds.max(1))).await;
                         continue;
                     }
                 };
@@ -620,8 +650,26 @@ pub async fn start_device_auth(
         .try_lock()
         .map_err(|_| "CODEX_OAUTH_START_BUSY")?;
     hydrate_oauth_state_if_missing();
-    if OAUTH_STATE.lock().unwrap().is_some() {
-        return Err("Codex OAuth 登录会话已存在，请先取消当前流程".to_string());
+    {
+        let now = now_timestamp();
+        let mut removed_login_id = None;
+        let mut guard = OAUTH_STATE.lock().unwrap();
+        if let Some(state) = guard.as_ref() {
+            if state.expires_at <= now {
+                removed_login_id = guard.take().map(|expired| expired.login_id);
+                persist_state_to_disk(None);
+            } else {
+                return Err("Codex OAuth 登录会话已存在，请先取消当前流程".to_string());
+            }
+        }
+        drop(guard);
+        if let Some(login_id) = removed_login_id {
+            if let Ok(mut pending) = OAUTH_PROXY.lock() {
+                if pending.as_ref().is_some_and(|proxy| proxy.login_id == login_id) {
+                    pending.take();
+                }
+            }
+        }
     }
     let (device_auth_id, user_code, poll_interval_seconds) = request_device_user_code().await?;
     let login_id = generate_base64url_token();
@@ -639,6 +687,8 @@ pub async fn start_device_auth(
         device_poll_interval_seconds: Some(poll_interval_seconds),
         exchange_redirect_uri: Some(DEVICE_EXCHANGE_REDIRECT_URI.to_string()),
         proxy_required: false,
+        client_stable_id: None,
+        reauth_account_id: None,
     };
     set_oauth_state(Some(state));
     tokio::spawn(poll_device_token(
@@ -711,7 +761,18 @@ fn parse_callback_url(callback_url: &str, port: u16) -> Result<Url, String> {
     .map_err(|e| format!("回调链接格式无效: {}", e))
 }
 
+#[cfg(test)]
 fn build_auth_url(redirect_uri: &str, code_challenge: &str, state: &str) -> String {
+    let stable_id = Uuid::new_v4().to_string();
+    build_auth_url_with_stable_id(redirect_uri, code_challenge, state, &stable_id)
+}
+
+fn build_auth_url_with_stable_id(
+    redirect_uri: &str,
+    code_challenge: &str,
+    state: &str,
+    stable_id: &str,
+) -> String {
     let mut url = Url::parse(AUTH_ENDPOINT).expect("valid Codex OAuth authorize endpoint");
     {
         let mut query = url.query_pairs_mut();
@@ -727,9 +788,8 @@ fn build_auth_url(redirect_uri: &str, code_challenge: &str, state: &str) -> Stri
         query.append_pair("state", state);
         query.append_pair("originator", ORIGINATOR);
         query.append_pair("codex_app_version", &official_client_version());
-        let stable_id = official_client_stable_id();
-        query.append_pair("source_surface_stable_id", &stable_id);
-        query.append_pair("codex_origin_stable_id", &stable_id);
+        query.append_pair("source_surface_stable_id", stable_id);
+        query.append_pair("codex_origin_stable_id", stable_id);
     }
     hosted_auth_url(&url.to_string())
 }
@@ -745,39 +805,118 @@ pub(crate) fn official_client_version() -> String {
     crate::modules::remote_config::cached_codex_oauth_app_version()
 }
 
-/// 为两个 stable ID 提供同一个持久化值；它们用于官方登录包装的客户端关联标识。
-fn official_client_stable_id() -> String {
-    if let Ok(mut cached) = OFFICIAL_CLIENT_STABLE_ID.lock() {
-        if let Some(value) = cached.as_ref() {
-            return value.clone();
-        }
+fn account_client_identities_path() -> Option<PathBuf> {
+    crate::modules::account::get_data_dir()
+        .ok()
+        .map(|dir| dir.join(ACCOUNT_CLIENT_IDENTITIES_FILE))
+}
 
-        let path = crate::modules::account::get_data_dir()
-            .ok()
-            .map(|dir| dir.join(OFFICIAL_CLIENT_IDENTITY_FILE));
-        if let Some(path) = path.as_ref() {
-            if let Ok(value) = fs::read_to_string(path) {
-                let value = value.trim();
-                if !value.is_empty() {
-                    let value = value.to_string();
-                    *cached = Some(value.clone());
-                    return value;
-                }
+fn load_account_client_identities_from_path(path: &Path) -> BTreeMap<String, String> {
+    let Ok(content) = fs::read_to_string(path) else {
+        return BTreeMap::new();
+    };
+    serde_json::from_str::<BTreeMap<String, String>>(&content)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|(key, value)| {
+            let k = key.trim().to_string();
+            let v = value.trim().to_string();
+            if k.is_empty() || v.is_empty() {
+                None
+            } else {
+                Some((k, v))
             }
-        }
+        })
+        .collect()
+}
 
-        let value = Uuid::new_v4().to_string();
-        if let Some(path) = path {
-            if let Some(parent) = path.parent() {
-                let _ = fs::create_dir_all(parent);
-            }
-            let _ = fs::write(path, &value);
-        }
-        *cached = Some(value.clone());
-        value
-    } else {
-        Uuid::new_v4().to_string()
+fn save_account_client_identities_to_path(path: &Path, map: &BTreeMap<String, String>) {
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
     }
+    if let Ok(content) = serde_json::to_string_pretty(map) {
+        let _ = fs::write(path, content);
+    }
+}
+
+#[cfg(test)]
+fn resolve_account_stable_id_in_path(path: &Path, account_id: &str) -> String {
+    let trimmed = account_id.trim();
+    if trimmed.is_empty() {
+        return Uuid::new_v4().to_string();
+    }
+    let mut map = load_account_client_identities_from_path(path);
+    if let Some(existing) = map.get(trimmed) {
+        return existing.clone();
+    }
+    let fresh = Uuid::new_v4().to_string();
+    map.insert(trimmed.to_string(), fresh.clone());
+    save_account_client_identities_to_path(path, &map);
+    fresh
+}
+
+fn with_account_client_identities<R>(
+    f: impl FnOnce(&mut BTreeMap<String, String>) -> (R, bool),
+) -> Option<R> {
+    let mut cache = ACCOUNT_CLIENT_STABLE_IDS.lock().ok()?;
+    let path = account_client_identities_path();
+    let map = cache.get_or_insert_with(|| {
+        path.as_deref()
+            .map(load_account_client_identities_from_path)
+            .unwrap_or_default()
+    });
+    let (result, dirty) = f(map);
+    if dirty {
+        if let Some(path) = path.as_deref() {
+            save_account_client_identities_to_path(path, map);
+        }
+    }
+    Some(result)
+}
+
+/// 为每个账号分配独立且持久的客户端关联 ID，避免多账号在授权阶段共享同一个
+/// `source_surface_stable_id` / `codex_origin_stable_id`。
+/// - 已有账号重新授权：沿用该账号专属的 stable ID（不存在则新建并持久化）。
+/// - 新增账号登录：每次生成全新 UUID，登录完成拿到账号 ID 后再绑定落盘。
+fn resolve_oauth_stable_id_for_login(reauth_account_id: Option<&str>) -> String {
+    let Some(account_id) = reauth_account_id
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return Uuid::new_v4().to_string();
+    };
+    with_account_client_identities(|map| {
+        if let Some(existing) = map.get(account_id) {
+            return (existing.clone(), false);
+        }
+        let fresh = Uuid::new_v4().to_string();
+        map.insert(account_id.to_string(), fresh.clone());
+        (fresh, true)
+    })
+    .unwrap_or_else(|| Uuid::new_v4().to_string())
+}
+
+pub(crate) fn bind_account_stable_id(account_id: &str, stable_id: &str) {
+    let account_id = account_id.trim();
+    let stable_id = stable_id.trim();
+    if account_id.is_empty() || stable_id.is_empty() {
+        return;
+    }
+    let _ = with_account_client_identities(|map| {
+        if map.get(account_id).map(String::as_str) == Some(stable_id) {
+            return ((), false);
+        }
+        map.insert(account_id.to_string(), stable_id.to_string());
+        ((), true)
+    });
+}
+
+pub(crate) fn retire_account_stable_id(account_id: &str) {
+    let account_id = account_id.trim();
+    if account_id.is_empty() {
+        return;
+    }
+    let _ = with_account_client_identities(|map| ((), map.remove(account_id).is_some()));
 }
 
 /// 将授权地址包装成官方桌面使用的 hosted login 地址。
@@ -839,6 +978,32 @@ pub fn open_incognito_oauth_window(app: &AppHandle, auth_url: &str) -> Result<()
     )
 }
 
+#[cfg(windows)]
+fn cleanup_stale_oauth_webview_dirs(parent: &Path, active_name: &str) {
+    let Ok(entries) = fs::read_dir(parent) else {
+        return;
+    };
+    let now = SystemTime::now();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        if path.file_name().and_then(|value| value.to_str()) == Some(active_name) {
+            continue;
+        }
+        let is_stale = entry
+            .metadata()
+            .ok()
+            .and_then(|meta| meta.modified().ok())
+            .and_then(|modified| now.duration_since(modified).ok())
+            .is_some_and(|age| age >= OAUTH_WEBVIEW_STALE_TTL);
+        if is_stale {
+            let _ = fs::remove_dir_all(&path);
+        }
+    }
+}
+
 /// Shared ephemeral WebView for independent OAuth registrations. The caller
 /// must supply its own session-owned URL and exact loopback callback.
 /// This uses the native WebView, not a shell/browser subprocess on Windows.
@@ -855,19 +1020,50 @@ pub(crate) fn build_incognito_oauth_window(
         window.destroy().map_err(|_| "OAuth window reset failed")?;
     }
     let mut builder = WebviewWindowBuilder::new(app, label, WebviewUrl::External(authorize));
-    if let Some(proxy) = browser_proxy {
-        #[cfg(windows)]
-        {
-            // WebView2 can reuse a browser process for the same data folder,
-            // which would ignore new proxy flags or affect the main window.
-            let isolated = app
-                .path()
-                .app_cache_dir()
-                .map_err(|_| "PROXY_OAUTH_UNAVAILABLE")?
-                .join("oauth-proxy-webview")
-                .join(login_id);
-            builder = builder.data_directory(isolated);
+    #[cfg(windows)]
+    {
+        // WebView2 未指定 data_directory 时会复用主窗口的浏览器进程与配置目录。
+        // 每个登录会话（直连与代理都一样）都使用独立目录，避免 Cookie/设备 ID 跨账号串用。
+        let subdir = if browser_proxy.is_some() {
+            "oauth-proxy-webview"
+        } else {
+            "oauth-webview"
+        };
+        let sanitized: String = login_id
+            .chars()
+            .map(|ch| {
+                if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+                    ch
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let session_dir_name = if sanitized.is_empty() {
+            Uuid::new_v4().to_string()
+        } else {
+            sanitized
+        };
+        match app.path().app_cache_dir() {
+            Ok(cache_dir) => {
+                let root = cache_dir.join(subdir);
+                cleanup_stale_oauth_webview_dirs(&root, &session_dir_name);
+                builder = builder.data_directory(root.join(&session_dir_name));
+            }
+            Err(_) if browser_proxy.is_some() => {
+                return Err("PROXY_OAUTH_UNAVAILABLE".to_string());
+            }
+            Err(err) => {
+                logger::log_warn(&format!(
+                    "Codex OAuth 获取隔离 WebView2 目录失败，回退默认无痕窗口: {}",
+                    err
+                ));
+            }
         }
+    }
+    #[cfg(not(windows))]
+    let _ = login_id;
+    if let Some(proxy) = browser_proxy {
         builder = builder.proxy_url(proxy).on_new_window(|_, _| {
             // A separate popup may not inherit this WebView's proxy. Keep the
             // opted-in flow fail closed instead of opening an uncontrolled tab.
@@ -925,27 +1121,37 @@ fn to_start_response(
     }
 }
 
-fn clear_oauth_state_if_matches(expected_state: &str, expected_login_id: &str) {
-    let should_clear = {
-        let oauth_state = OAUTH_STATE.lock().unwrap();
-        oauth_state
-            .as_ref()
-            .is_some_and(|s| s.state == expected_state && s.login_id == expected_login_id)
+fn clear_oauth_state_where<F>(predicate: F)
+where
+    F: FnOnce(&OAuthState) -> bool,
+{
+    let removed_login_id = {
+        let mut guard = OAUTH_STATE.lock().unwrap();
+        if guard.as_ref().is_some_and(predicate) {
+            guard.take().map(|state| state.login_id)
+        } else {
+            None
+        }
     };
-    if should_clear {
-        set_oauth_state(None);
+    if let Some(login_id) = removed_login_id {
+        if let Ok(mut pending) = OAUTH_PROXY.lock() {
+            if pending.as_ref().is_some_and(|proxy| proxy.login_id == login_id) {
+                pending.take();
+            }
+        }
+        let guard = OAUTH_STATE.lock().unwrap();
+        if guard.is_none() {
+            persist_state_to_disk(None);
+        }
     }
 }
 
+fn clear_oauth_state_if_matches(expected_state: &str, expected_login_id: &str) {
+    clear_oauth_state_where(|s| s.state == expected_state && s.login_id == expected_login_id);
+}
+
 fn clear_oauth_state_for_login_id(expected_login_id: &str) {
-    let should_clear = OAUTH_STATE
-        .lock()
-        .unwrap()
-        .as_ref()
-        .is_some_and(|state| state.login_id == expected_login_id);
-    if should_clear {
-        set_oauth_state(None);
-    }
+    clear_oauth_state_where(|state| state.login_id == expected_login_id);
 }
 
 pub async fn start_oauth_login(
@@ -956,23 +1162,22 @@ pub async fn start_oauth_login(
     let _start_guard = OAUTH_START_GATE
         .try_lock()
         .map_err(|_| "CODEX_OAUTH_START_BUSY")?;
+    let normalized_reauth_account_id = reauth_account_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
     // 已有账号重新授权且未显式填写地址时，默认沿用该账号当前生效出口；
     // 首次添加没有账号 ID，因此不会带入任何账号代理。解析失败按错误返回，不静默改走直连。
     let (requested_proxy, proxy_source) = match proxy_url.filter(|value| !value.trim().is_empty()) {
         Some(value) => (Some(value), Some("explicit")),
-        None => {
-            let account_id = reauth_account_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty());
-            match account_id {
-                Some(account_id) => match resolve_reauth_egress_proxy(account_id).await? {
-                    Some(value) => (Some(value), Some("account")),
-                    None => (None, None),
-                },
+        None => match normalized_reauth_account_id.as_deref() {
+            Some(account_id) => match resolve_reauth_egress_proxy(account_id).await? {
+                Some(value) => (Some(value), Some("account")),
                 None => (None, None),
-            }
-        }
+            },
+            None => (None, None),
+        },
     };
     let proxy_use = requested_proxy
         .as_deref()
@@ -991,6 +1196,11 @@ pub async fn start_oauth_login(
                 let expected_login_id = state.login_id.clone();
                 drop(oauth_state);
                 clear_oauth_state_if_matches(&expected_state, &expected_login_id);
+            } else if state.device_auth_id.is_some() {
+                let expected_state = state.state.clone();
+                let expected_login_id = state.login_id.clone();
+                drop(oauth_state);
+                clear_oauth_state_if_matches(&expected_state, &expected_login_id);
             } else if state.proxy_required && active_proxy(&state.login_id).is_err() {
                 // A restored session has no in-memory proxy lease. Discard it
                 // before any browser or token request can use a direct route.
@@ -998,6 +1208,16 @@ pub async fn start_oauth_login(
                 let expected_login_id = state.login_id.clone();
                 drop(oauth_state);
                 clear_oauth_state_if_matches(&expected_state, &expected_login_id);
+            } else if state.reauth_account_id != normalized_reauth_account_id {
+                // 重新授权目标变化（或从重新授权切回新增）时，绝不复用上一个账号的会话与 stable ID。
+                let expected_state = state.state.clone();
+                let expected_login_id = state.login_id.clone();
+                let old_port = state.port;
+                drop(oauth_state);
+                clear_oauth_state_if_matches(&expected_state, &expected_login_id);
+                if old_port > 0 {
+                    notify_cancel(old_port);
+                }
             } else {
                 if state.proxy_required != requested_proxy.is_some()
                     || (state.proxy_required
@@ -1037,7 +1257,14 @@ pub async fn start_oauth_login(
     let server = tiny_http::Server::from_listener(listener, None)
         .map_err(|error| format!("启动服务器失败: {error}"))?;
     let redirect_uri = format!("http://localhost:{}/auth/callback", port);
-    let auth_url = build_auth_url(&redirect_uri, &code_challenge, &state_token);
+    let client_stable_id =
+        resolve_oauth_stable_id_for_login(normalized_reauth_account_id.as_deref());
+    let auth_url = build_auth_url_with_stable_id(
+        &redirect_uri,
+        &code_challenge,
+        &state_token,
+        &client_stable_id,
+    );
 
     let oauth_state = OAuthState {
         login_id: login_id.clone(),
@@ -1053,6 +1280,8 @@ pub async fn start_oauth_login(
         device_poll_interval_seconds: None,
         exchange_redirect_uri: None,
         proxy_required: prepared_proxy.is_some(),
+        client_stable_id: Some(client_stable_id),
+        reauth_account_id: normalized_reauth_account_id,
     };
 
     *OAUTH_PROXY.lock().map_err(|_| "PROXY_OAUTH_UNAVAILABLE")? = prepared_proxy;
@@ -1442,7 +1671,7 @@ pub async fn complete_oauth_login(login_id: &str) -> Result<CodexOAuthCompletion
         "Codex OAuth 开始完成登录: attempt_id={}, login_id={}, started_at_ms={}",
         attempt_id, login_id, started_at_ms
     ));
-    let (code, code_verifier, port, exchange_redirect_uri, proxy_required) = {
+    let (code, code_verifier, port, exchange_redirect_uri, proxy_required, client_stable_id) = {
         let oauth_state = OAUTH_STATE.lock().unwrap();
         let state = oauth_state
             .as_ref()
@@ -1472,6 +1701,7 @@ pub async fn complete_oauth_login(login_id: &str) -> Result<CodexOAuthCompletion
             state.port,
             state.exchange_redirect_uri.clone(),
             state.proxy_required,
+            state.client_stable_id.clone(),
         )
     };
 
@@ -1515,7 +1745,7 @@ pub async fn complete_oauth_login(login_id: &str) -> Result<CodexOAuthCompletion
         }),
     );
 
-    set_oauth_state(None);
+    clear_oauth_state_for_login_id(login_id);
 
     logger::log_info(&format!(
         "Codex OAuth 完成并清理状态: attempt_id={}, login_id={}, duration_ms={}",
@@ -1526,6 +1756,7 @@ pub async fn complete_oauth_login(login_id: &str) -> Result<CodexOAuthCompletion
     Ok(CodexOAuthCompletion {
         tokens,
         proxy_url: raw_proxy,
+        client_stable_id,
     })
 }
 
@@ -1577,6 +1808,12 @@ pub fn submit_callback_url(login_id: &str, callback_url: &str) -> Result<(), Str
         if state.login_id != login_id {
             return Err("OAuth loginId 不匹配".to_string());
         }
+        if state.device_auth_id.is_some() {
+            return Err("设备码登录不支持手动提交回调链接".to_string());
+        }
+        if state.expires_at <= now_timestamp() {
+            return Err("OAuth 登录已超时，请重新发起授权".to_string());
+        }
         (state.state.clone(), state.port)
     };
 
@@ -1608,6 +1845,12 @@ pub fn submit_callback_url(login_id: &str, callback_url: &str) -> Result<(), Str
         .ok_or_else(|| OAUTH_SESSION_MISSING.to_string())?;
     if current.login_id != login_id {
         return Err("OAuth loginId 不匹配".to_string());
+    }
+    if current.device_auth_id.is_some() {
+        return Err("设备码登录不支持手动提交回调链接".to_string());
+    }
+    if current.expires_at <= now_timestamp() {
+        return Err("OAuth 登录已超时，请重新发起授权".to_string());
     }
     current.code = Some(code);
     persist_state_to_disk(Some(current));
@@ -2123,6 +2366,8 @@ mod tests {
             device_poll_interval_seconds: None,
             exchange_redirect_uri: None,
             proxy_required: false,
+            client_stable_id: None,
+            reauth_account_id: None,
         }
     }
 
@@ -2253,6 +2498,65 @@ mod tests {
             .expect("current id_token can be retained until runtime validation");
 
         assert_eq!(resolved, expired);
+    }
+
+    #[test]
+    fn oauth_refresh_headers_use_official_codex_desktop_user_agent() {
+        let ua = super::codex_desktop_user_agent();
+        assert!(
+            ua.starts_with(&format!("{}/{} (", ORIGINATOR, super::official_client_version())),
+            "unexpected Codex Desktop User-Agent: {ua}"
+        );
+        let client = reqwest::Client::new();
+        let request = super::apply_codex_auth_identity_headers(client.post(super::TOKEN_ENDPOINT))
+            .build()
+            .expect("build refresh request");
+        assert_eq!(
+            request.headers().get("originator").and_then(|v| v.to_str().ok()),
+            Some(ORIGINATOR)
+        );
+        assert_eq!(
+            request.headers().get("accept").and_then(|v| v.to_str().ok()),
+            Some("application/json")
+        );
+        assert_eq!(
+            request.headers().get("user-agent").and_then(|v| v.to_str().ok()),
+            Some(ua.as_str())
+        );
+    }
+
+    #[test]
+    fn per_account_stable_ids_are_isolated_and_persisted() {
+        let temp_dir = tempfile::tempdir().expect("create temp dir");
+        let path = temp_dir.path().join("identities.json");
+
+        let id_a_first = super::resolve_account_stable_id_in_path(&path, "acct-a");
+        let id_a_second = super::resolve_account_stable_id_in_path(&path, "acct-a");
+        let id_b = super::resolve_account_stable_id_in_path(&path, "acct-b");
+        assert_eq!(id_a_first, id_a_second);
+        assert_ne!(id_a_first, id_b);
+
+        let extract = |hosted_url: &str| -> (String, String) {
+            let hosted = url::Url::parse(hosted_url).unwrap();
+            let auth_url = hosted
+                .query_pairs()
+                .find(|(k, _)| k == "authorize_url")
+                .map(|(_, v)| v.into_owned())
+                .unwrap();
+            let auth = url::Url::parse(&auth_url).unwrap();
+            let params: std::collections::HashMap<_, _> = auth.query_pairs().collect();
+            (
+                params.get("source_surface_stable_id").unwrap().to_string(),
+                params.get("codex_origin_stable_id").unwrap().to_string(),
+            )
+        };
+        let cb = "http://localhost:1455/auth/callback";
+        let (src_a, orig_a) = extract(&super::build_auth_url_with_stable_id(cb, "c", "s", &id_a_first));
+        let (src_b, orig_b) = extract(&super::build_auth_url_with_stable_id(cb, "c", "s", &id_b));
+        assert_eq!((src_a.as_str(), orig_a.as_str()), (id_a_first.as_str(), id_a_first.as_str()));
+        assert_eq!((src_b.as_str(), orig_b.as_str()), (id_b.as_str(), id_b.as_str()));
+        // 新增登录不共享全局 ID
+        assert_ne!(super::resolve_oauth_stable_id_for_login(None), super::resolve_oauth_stable_id_for_login(None));
     }
 
     #[test]

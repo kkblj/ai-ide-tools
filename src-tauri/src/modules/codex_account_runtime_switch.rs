@@ -67,6 +67,7 @@ async fn perform_managed_token_refresh(
     .await
     {
         Ok(new_tokens) => {
+            clear_reused_refresh_token_failure(&account.id);
             let (current, saved) = persist_refreshed_account(&account, new_tokens)?;
             account = current;
             if !saved {
@@ -112,12 +113,34 @@ async fn perform_managed_token_refresh(
                 }),
             );
             if !force && is_refresh_token_reused_error(&err) {
-                // refresh_token_reused 只表示本次自动轮换没有成功，不再把账号写成
-                // requires_reauth，也不阻断切号/启动；让官方客户端和真实 API 请求
-                // 自己决定当前凭据是否仍可用。预览页 force=true 仍会把明确错误返回给用户。
+                // refresh_token_reused 通常意味着官方客户端或其他进程已经先一步轮换了令牌链。
+                // 立刻尝试从官方运行态/投影目录回捞最新凭据，避免调用方拿着过期令牌继续请求或二次刷新。
+                let process_entries = crate::modules::process::collect_codex_process_entries();
+                let live_synced = sync_account_from_live_authority_sources_with_entries(
+                    &mut account,
+                    &process_entries,
+                )
+                .unwrap_or(false);
+                let authority_synced = if !live_synced
+                    || codex_oauth::is_token_expired(&account.tokens.access_token)
+                {
+                    sync_account_from_authority_sources_with_entries(&mut account, &process_entries)
+                        .unwrap_or(false)
+                } else {
+                    false
+                };
+                if account.tokens.refresh_token.as_deref().map(str::trim)
+                    == Some(refresh_token.trim())
+                {
+                    record_reused_refresh_token_failure(&account.id, &refresh_token);
+                } else {
+                    clear_reused_refresh_token_failure(&account.id);
+                }
                 logger::log_warn(&format!(
-                    "Codex 自动刷新遇到 refresh_token_reused，忽略账号状态与切号限制: account_id={}, reason={}",
-                    account.id, reason
+                    "Codex 自动刷新遇到 refresh_token_reused，已尝试回捞官方凭证并保持账号可访问: account_id={}, reason={}, synced={}",
+                    account.id,
+                    reason,
+                    live_synced || authority_synced
                 ));
                 return Ok(account);
             }
@@ -425,6 +448,13 @@ pub(crate) async fn keepalive_managed_account(
     else {
         return Ok(CodexKeepaliveOutcome::Unchanged);
     };
+    account = load_account(&account.id).ok_or_else(|| format!("账号不存在: {}", account_id))?;
+    if account.is_api_key_auth() || account.is_agent_identity_auth() {
+        return Ok(CodexKeepaliveOutcome::Unchanged);
+    }
+    if !is_managed_auth_refresh_due(&account) {
+        return Ok(CodexKeepaliveOutcome::Unchanged);
+    }
     let official_runtime_has_account = running_codex_oauth_account_ids()
         .map(|account_ids| account_ids.contains(&account.id))
         .unwrap_or(false);
@@ -458,6 +488,18 @@ pub(crate) async fn keepalive_managed_account(
             CodexKeepaliveOutcome::Updated(account)
         } else {
             CodexKeepaliveOutcome::Unchanged
+        });
+    }
+
+    if official_runtime_has_account {
+        logger::log_info(&format!(
+            "Codex 保活检测到账号正被运行中的官方客户端持有，跳过后台 refresh_token 轮换: account_id={}",
+            account.id
+        ));
+        return Ok(if synced {
+            CodexKeepaliveOutcome::Updated(account)
+        } else {
+            CodexKeepaliveOutcome::DeferredToDefaultProfile
         });
     }
 
@@ -738,6 +780,40 @@ pub async fn prepare_account_for_injection_from_store(
     ensure_managed_account_fresh(account_id).await
 }
 
+fn prepared_tokens_are_newer(prepared: &CodexAccount, current: &CodexAccount) -> bool {
+    if prepared.token_generation != current.token_generation {
+        return prepared.token_generation > current.token_generation;
+    }
+    match (prepared.token_updated_at, current.token_updated_at) {
+        (Some(prep_at), Some(curr_at)) => prep_at > curr_at,
+        (Some(_), None) => true,
+        _ => false,
+    }
+}
+
+fn persist_switched_account_timestamps(prepared: &CodexAccount) -> Result<CodexAccount, String> {
+    let _guard = CODEX_ACCOUNT_MUTATION_LOCK
+        .lock()
+        .map_err(|_| "Codex 账号写入锁已损坏".to_string())?;
+    let mut updated_account = match load_account_with_summary(&prepared.id, None)? {
+        Some(mut current) => {
+            if prepared_tokens_are_newer(prepared, &current) {
+                current.tokens = prepared.tokens.clone();
+                current.token_generation = prepared.token_generation;
+                current.token_updated_at = prepared.token_updated_at;
+                current.requires_reauth = prepared.requires_reauth;
+                current.reauth_reason = prepared.reauth_reason.clone();
+            }
+            current
+        }
+        None => prepared.clone(),
+    };
+    updated_account.update_last_used();
+    updated_account.last_switched_at = Some(updated_account.last_used);
+    save_account_with_tombstone_guard(&updated_account)?;
+    Ok(updated_account)
+}
+
 fn switch_account_with_prepared(
     account_id: &str,
     account_for_write: CodexAccount,
@@ -765,11 +841,8 @@ fn switch_account_with_prepared(
     index.current_account_id = Some(account_id.to_string());
     save_account_index(&index)?;
 
-    // 更新账号的 last_used
-    let mut updated_account = account_for_write.clone();
-    updated_account.update_last_used();
-    updated_account.last_switched_at = Some(updated_account.last_used);
-    save_account(&updated_account)?;
+    // 更新账号的 last_used（锁内重载，避免覆盖并发写入的字段）
+    let updated_account = persist_switched_account_timestamps(&account_for_write)?;
 
     logger::log_info(&format!("已切换到 Codex 账号: {}", updated_account.email));
 
@@ -961,10 +1034,7 @@ async fn commit_account_switch_locked(
             index.current_account_id = Some(account_id.to_string());
             save_account_index(&index)?;
 
-            let mut updated_account = account.clone();
-            updated_account.update_last_used();
-    updated_account.last_switched_at = Some(updated_account.last_used);
-            save_account(&updated_account)?;
+            let updated_account = persist_switched_account_timestamps(&account)?;
 
             logger::log_info(&format!(
                 "已切换到 Codex API Key 账号: {}，登录态绑定 OAuth: {}",
@@ -1073,6 +1143,21 @@ where
         prepare_freshly_reauthorized_account_switch_locked(account_id, expected_token_generation)
             .await?;
     before_commit().await?;
+    let default_home = get_codex_home();
+    if find_matching_oauth_account_id_in_dir(&default_home).as_deref() != Some(account_id) {
+        if let Err(error) = sync_actual_official_owner_in_dir_with_held_lock(
+            &default_home,
+            Some(account_id),
+            "reauth-switch-post-stop",
+        )
+        .await
+        {
+            logger::log_warn(&format!(
+                "[Codex重登切号] 旧运行态退出后回捞其他账号凭证失败，继续提交新授权: target_id={}, error={}",
+                account_id, error
+            ));
+        }
+    }
     let result = commit_account_switch_locked(account_id, prepared).await;
     crate::modules::codex_auth_diagnostic::log_event(
         "reauth_switch_finished",
@@ -1147,8 +1232,47 @@ where
         acquire_codex_token_refresh_file_lock(&switch_lock_account_id, "switch").await?;
     // 先完成目标凭据准备；账号级 Token 锁会串行化刷新与最终投影，
     // 但不会因为同一 OAuth 正被其它官方实例使用而阻断切换。
-    let prepared = prepare_account_switch_locked(account_id, retry_known_reauth).await?;
+    let mut prepared = prepare_account_switch_locked(account_id, retry_known_reauth).await?;
     // 目标凭据已经通过检查并在账号库中落稳，才关闭旧运行态并提交到官方目录。
     before_commit().await?;
+    // 官方桌面端/app-server 在退出瞬间可能刷盘最新轮换的 refresh_token；
+    // 在真正覆写 ~/.codex/auth.json 前按磁盘实际归属再回捞一次，避免丢失令牌链。
+    let default_home = get_codex_home();
+    match sync_actual_official_owner_in_dir_with_held_lock(
+        &default_home,
+        Some(&switch_lock_account_id),
+        "switch-post-stop",
+    )
+    .await
+    {
+        Ok(Some(synced_owner_id)) => {
+            logger::log_info(&format!(
+                "[Codex切号] 旧运行态退出后已回捞最新官方凭证: owner_id={}, target_id={}",
+                synced_owner_id, account_id
+            ));
+            if synced_owner_id == switch_lock_account_id {
+                if let Some(refreshed_owner) = load_account(&switch_lock_account_id) {
+                    prepared = match prepared {
+                        PreparedCodexAccountSwitch::Account(_) => {
+                            PreparedCodexAccountSwitch::Account(refreshed_owner)
+                        }
+                        PreparedCodexAccountSwitch::ApiKeyWithOauth {
+                            api_key_account, ..
+                        } => PreparedCodexAccountSwitch::ApiKeyWithOauth {
+                            api_key_account,
+                            oauth_account: refreshed_owner,
+                        },
+                    };
+                }
+            }
+        }
+        Ok(None) => {}
+        Err(error) => {
+            logger::log_warn(&format!(
+                "[Codex切号] 旧运行态退出后回捞官方凭证失败，继续提交目标凭证: target_id={}, error={}",
+                account_id, error
+            ));
+        }
+    }
     commit_account_switch_locked(account_id, prepared).await
 }

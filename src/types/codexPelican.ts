@@ -158,7 +158,7 @@ export function pelicanDefaultModel(platform: PelicanPlatform): string {
     case 'codebuddy_cn':
     case 'codebuddy':
     case 'workbuddy_ai':
-      return 'claude-sonnet-4-5';
+      return 'auto';
     case 't3code':
       return CODEX_PELICAN_DEFAULT_MODEL;
     default:

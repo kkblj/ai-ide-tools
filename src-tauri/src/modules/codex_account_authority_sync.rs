@@ -462,6 +462,10 @@ fn apply_local_oauth_snapshot(
         != snapshot.subscription_active_until
     {
         account.subscription_active_until = snapshot.subscription_active_until.clone();
+        if is_subscription_expiry_in_future(account.subscription_active_until.as_deref()) {
+            account.subscription_query_last_error = None;
+            account.subscription_query_next_retry_at = None;
+        }
         changed = true;
     }
 
@@ -800,9 +804,93 @@ fn sync_account_from_live_authority_sources_with_entries(
     Ok(changed)
 }
 
+fn is_subscription_expiry_in_future(value: Option<&str>) -> bool {
+    let Some(raw) = normalize_optional_ref(value) else {
+        return false;
+    };
+    crate::modules::codex_quota::parse_subscription_timestamp(&raw)
+        .map(|timestamp| timestamp > chrono::Utc::now().timestamp())
+        .unwrap_or(false)
+}
+
+fn find_matching_oauth_account_id_in_dir(base_dir: &Path) -> Option<String> {
+    let snapshot = load_local_oauth_snapshot_from_official_store(base_dir)?;
+    let matches_id = |candidate_id: &str| -> Option<String> {
+        let account = load_account(candidate_id)?;
+        if account.is_api_key_auth()
+            || account.is_agent_identity_auth()
+            || account.is_web_session_auth()
+        {
+            return None;
+        }
+        local_oauth_snapshot_matches_account(&snapshot, &account).then_some(account.id)
+    };
+    if let Some(projection) = read_managed_projection_from_dir(base_dir) {
+        let projected_owner = projection
+            .credential_account_id
+            .or_else(|| oauth_account_id_for_runtime_binding(Some(&projection.account_id)));
+        if let Some(owner_id) = projected_owner.as_deref().and_then(matches_id) {
+            return Some(owner_id);
+        }
+    }
+    if let Some(current_owner) =
+        oauth_account_id_for_runtime_binding(load_account_index().current_account_id.as_deref())
+            .as_deref()
+            .and_then(matches_id)
+    {
+        return Some(current_owner);
+    }
+    list_accounts().into_iter().find_map(|account| {
+        if account.is_api_key_auth()
+            || account.is_agent_identity_auth()
+            || account.is_web_session_auth()
+        {
+            return None;
+        }
+        local_oauth_snapshot_matches_account(&snapshot, &account).then_some(account.id)
+    })
+}
+
+async fn sync_actual_official_owner_in_dir_with_held_lock(
+    base_dir: &Path,
+    held_lock_account_id: Option<&str>,
+    reason: &str,
+) -> Result<Option<String>, String> {
+    let Some(owner_id) = find_matching_oauth_account_id_in_dir(base_dir) else {
+        return Ok(None);
+    };
+    let changed = if held_lock_account_id == Some(owner_id.as_str()) {
+        sync_account_from_runtime_authority_dirs(&owner_id, &[base_dir.to_path_buf()])?
+    } else {
+        let lock = codex_token_lock_for(&owner_id);
+        let Ok(_guard) =
+            tokio::time::timeout(std::time::Duration::from_secs(3), lock.lock()).await
+        else {
+            logger::log_warn(&format!(
+                "[Codex切号] 等待官方目录真实凭据归属账号锁超时，跳过本次回捞: owner_id={}, reason={}",
+                owner_id, reason
+            ));
+            return Ok(None);
+        };
+        let Some(_file_guard) =
+            try_acquire_codex_token_refresh_file_lock(&owner_id, reason).await?
+        else {
+            return Ok(None);
+        };
+        sync_account_from_runtime_authority_dirs(&owner_id, &[base_dir.to_path_buf()])?
+    };
+    Ok(changed.then_some(owner_id))
+}
+
 async fn sync_active_official_account_before_switch() -> Result<bool, String> {
     let Some(current_account_id) = load_account_index().current_account_id else {
-        return Ok(false);
+        return Ok(sync_actual_official_owner_in_dir_with_held_lock(
+            &get_codex_home(),
+            None,
+            "switch-current-owner",
+        )
+        .await?
+        .is_some());
     };
     let Some(current_account) = load_account(&current_account_id) else {
         return Ok(false);
@@ -856,8 +944,29 @@ async fn sync_active_official_account_before_switch() -> Result<bool, String> {
             "[Codex切号] 覆盖前已保存最新官方凭证: account_id={}",
             oauth_account.id
         ));
+        return Ok(true);
     }
-    Ok(changed)
+    drop(_file_guard);
+    drop(_guard);
+    let default_home = get_codex_home();
+    if find_matching_oauth_account_id_in_dir(&default_home).as_deref()
+        != Some(oauth_account_id.as_str())
+    {
+        if let Some(actual_owner_id) = sync_actual_official_owner_in_dir_with_held_lock(
+            &default_home,
+            None,
+            "switch-current-owner",
+        )
+        .await?
+        {
+            logger::log_info(&format!(
+                "[Codex切号] 覆盖前按磁盘实际归属账号保存了最新官方凭证: owner_id={}, index_current_id={}",
+                actual_owner_id, oauth_account_id
+            ));
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn sync_account_from_auth_dir_if_current(

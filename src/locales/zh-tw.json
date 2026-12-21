@@ -854,7 +854,8 @@
     "openrouter": "OpenRouter",
     "opencode": "OpenCode",
     "usageStats": "用量統計",
-    "deepseek": "DeepSeek"
+    "deepseek": "DeepSeek",
+    "doubao": "豆包"
   },
   "sponsors": {
     "pageTitle": "贊助商",
@@ -1972,6 +1973,7 @@
       "description": "只更換軟體背景，帳號卡片和控制項維持目前樣式。",
       "presets": "預設背景",
       "default": "預設",
+      "plain": "純色",
       "mist": "霧藍",
       "forest": "森林",
       "dusk": "暮紫",
@@ -2102,7 +2104,8 @@
     "filter": {
       "all": "全部 ({{count}})",
       "pro": "專業版 ({{count}})",
-      "ultra": "超 ({{count}})"
+      "ultra": "超 ({{count}})",
+      "abnormal": "異常"
     },
     "filters": {
       "all": "全部"
@@ -2209,8 +2212,11 @@
     "defaultGroup": "預設分組",
     "actions": {
       "viewDetails": "查看詳情",
+      "detailsShort": "詳情",
+      "moreShort": "更多",
       "viewError": "查看錯誤",
       "switch": "切換帳號",
+      "switchShort": "切換",
       "switchTo": "切換到此帳號",
       "delete": "刪除",
       "deleteSelected": "刪除所選",
@@ -2354,6 +2360,14 @@
     "exportError": "匯出失敗：{{error}}",
     "exportModal": {
       "title": "匯出 JSON"
+    },
+    "exportFormat": {
+      "label": "匯出格式",
+      "json": "JSON 格式",
+      "rt": "RT 權杖 (.txt)",
+      "rtSummary": "共 {{count}} 筆 RT（每行一個），可直接複製或儲存為 .txt 檔案。",
+      "rtSummaryWithSkipped": "已擷取 {{count}} 筆 RT（每行一個，.txt），略過 {{skipped}} 個無 Refresh Token 的帳號。",
+      "rtEmpty": "所選帳號皆缺少有效的 Refresh Token（例如待授權帳號），無法產生 RT 匯出內容。"
     },
     "importJsonFailed": "JSON 匯入失敗：{{error}}",
     "importJsonHint": "匯入從此工具匯出的 Qoder JSON 檔案。",
@@ -10365,6 +10379,117 @@
       "fromFileDesc": "選取匯出的 DeepSeek JSON 備份或含 api_key / token 欄位的 JSON 檔案",
       "emptyJson": "請貼上帳號 JSON 內容",
       "importingJson": "正在匯入 DeepSeek JSON 帳號..."
+    }
+  },
+  "doubao": {
+    "addAccount": "新增豆包帳號",
+    "quickLogin": "新視窗登入",
+    "quickLoginTooltip": "建立隔離環境並立即開啟豆包登入視窗",
+    "syncAllTooltip": "同步執行中視窗的登入狀態",
+    "search": "搜尋豆包帳號名稱、UID、備註或標籤...",
+    "flowNotice": {
+      "title": "豆包多帳號獨立登入說明（點擊展開/收合）",
+      "desc": "每個豆包帳號皆配置實體隔離的獨立瀏覽器環境（獨立 Cookie 與儲存目錄），支援同時開啟多個豆包視窗互不串號；在視窗內完成手機驗證碼或抖音掃碼登入後會自動保存登入狀態。",
+      "entryLabel": "預設入口："
+    },
+    "sessions": {
+      "runningCount": "目前有 {{count}} 個豆包獨立視窗正在執行",
+      "closeAll": "關閉全部視窗"
+    },
+    "filter": {
+      "label": "篩選狀態",
+      "all": "全部帳號",
+      "loggedIn": "已登入",
+      "pending": "待登入",
+      "running": "視窗執行中",
+      "allTags": "全部標籤"
+    },
+    "sort": {
+      "label": "排序",
+      "createdAt": "依建立時間",
+      "lastLoginAt": "依最近登入"
+    },
+    "status": {
+      "loggedIn": "已登入",
+      "pending": "待登入",
+      "expired": "登入已失效",
+      "running": "執行中"
+    },
+    "card": {
+      "sessionLabel": "工作階段憑證",
+      "notLoggedIn": "尚未在獨立視窗登入",
+      "cookies": "已儲存 Cookie",
+      "lastLogin": "最近登入"
+    },
+    "table": {
+      "account": "帳號",
+      "status": "登入狀態",
+      "session": "工作階段憑證",
+      "lastLogin": "最近登入"
+    },
+    "actions": {
+      "focusWindow": "聚焦視窗",
+      "openChat": "開啟豆包",
+      "loginWindow": "登入豆包",
+      "syncSession": "立即同步視窗登入狀態",
+      "closeWindow": "關閉獨立視窗",
+      "editProfile": "重新命名 / 編輯備註",
+      "resetSession": "清除獨立登入狀態"
+    },
+    "empty": {
+      "title": "還沒有豆包帳號",
+      "filtered": "沒有符合目前篩選條件的帳號",
+      "desc": "點擊下方按鈕即可為每個帳號建立獨立隔離的豆包網頁登入環境，支援多帳號同時在線、互不串號，亦支援 Cookie / SessionID 快速匯入。",
+      "quickLoginBtn": "開啟獨立視窗登入豆包"
+    },
+    "tabs": {
+      "webview": "獨立視窗登入",
+      "cookie": "Cookie / SessionID 匯入",
+      "import": "JSON 匯入"
+    },
+    "add": {
+      "webviewDesc": "為新帳號建立實體隔離的獨立瀏覽器環境並直接開啟豆包官網，於視窗內以手機驗證碼或抖音掃碼登入即可自動同步狀態。",
+      "labelField": "帳號名稱（選填）",
+      "labelPlaceholder": "例如：主號 / 工作號 / 手機尾號",
+      "noteField": "備註（選填）",
+      "notePlaceholder": "記錄用途或綁定資訊",
+      "openLoginBtn": "建立並開啟豆包登入視窗",
+      "creatingWindow": "正在建立獨立帳號並開啟豆包視窗..."
+    },
+    "cookie": {
+      "desc": "貼上瀏覽器匯出的豆包 Cookie（含 sessionid / sessionid_ss / sid_tt）、Cookie JSON 陣列或每行一個 sessionid，支援批次匯入。",
+      "inputLabel": "Cookie / SessionID 輸入",
+      "detectedCount": "已識別 {{count}} 筆憑證",
+      "detectedEmpty": "等待輸入 sessionid...",
+      "placeholder": "貼上 sessionid=xxxx; uid_tt=xxxx（每行一個帳號），或直接貼上 Cookie JSON 陣列",
+      "invalid": "未識別到有效的 sessionid 或包含 sessionid 的 Cookie 文字。",
+      "importing": "正在匯入 {{count}} 個豆包帳號...",
+      "success": "成功匯入 {{count}} 個豆包帳號",
+      "partial": "匯入完成：成功 {{success}} 個，失敗 {{fail}} 個",
+      "importBtn": "匯入帳號",
+      "batchImportBtn": "批次匯入 ({{count}})"
+    },
+    "import": {
+      "desc": "從本軟體匯出的豆包 JSON 備份檔還原多帳號設定與工作階段憑證。",
+      "placeholder": "貼上豆包帳號 JSON 陣列..."
+    },
+    "edit": {
+      "title": "編輯豆包帳號資訊",
+      "label": "帳號名稱",
+      "nickname": "豆包暱稱 / 手機號（選填）",
+      "note": "備註"
+    },
+    "reset": {
+      "title": "清除獨立登入狀態",
+      "confirm": "確定要清除「{{name}}」的獨立瀏覽器 Cookie 與快取目錄嗎？帳號卡片會保留，下次開啟視窗需重新登入。"
+    },
+    "messages": {
+      "openFailed": "開啟豆包獨立視窗失敗：{{error}}",
+      "windowOpened": "已為「{{name}}」開啟獨立登入視窗，請於視窗內完成豆包登入。",
+      "syncLoggedIn": "已偵測到「{{name}}」登入成功（Cookie 已自動加密儲存）。",
+      "syncPending": "「{{name}}」尚未偵測到登入狀態，請先於開啟的豆包視窗內完成登入。",
+      "syncedAll": "已同步 {{count}} 個執行中豆包視窗的登入狀態。",
+      "sessionReset": "已清除「{{name}}」的獨立工作階段快取，重新開啟視窗即可登入新帳號。"
     }
   }
 }

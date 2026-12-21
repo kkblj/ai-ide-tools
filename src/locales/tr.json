@@ -854,7 +854,8 @@
     "openrouter": "OpenRouter",
     "opencode": "OpenCode",
     "usageStats": "Kullanım İstatistikleri",
-    "deepseek": "DeepSeek"
+    "deepseek": "DeepSeek",
+    "doubao": "Doubao"
   },
   "sponsors": {
     "pageTitle": "Sponsorlar",
@@ -1972,6 +1973,7 @@
       "description": "Yalnızca uygulama arka planı değişir. Hesap kartları ve denetimler aynı kalır.",
       "presets": "Hazır arka planlar",
       "default": "Varsayılan",
+      "plain": "Düz renk",
       "mist": "Sis",
       "forest": "Orman",
       "dusk": "Alacakaranlık",
@@ -2102,7 +2104,8 @@
     "filter": {
       "all": "Tümü ({{count}})",
       "pro": "PRO ({{count}})​",
-      "ultra": "ULTRA ({{count}})​"
+      "ultra": "ULTRA ({{count}})​",
+      "abnormal": "Sorunlu"
     },
     "filters": {
       "all": "Tümü"
@@ -2209,8 +2212,11 @@
     "defaultGroup": "Varsayılan Grup",
     "actions": {
       "viewDetails": "Detayları görüntüle",
+      "detailsShort": "Detay",
+      "moreShort": "Diğer",
       "viewError": "Hata görüntüle",
       "switch": "Hesap değiştir",
+      "switchShort": "Değiştir",
       "switchTo": "Bu hesaba geç",
       "delete": "Sil",
       "deleteSelected": "Seçilenleri Sil",
@@ -2354,6 +2360,14 @@
     "exportError": "Dışa aktarma başarısız: {{error}}",
     "exportModal": {
       "title": "JSON Dışa Aktar"
+    },
+    "exportFormat": {
+      "label": "Dışa aktarma biçimi",
+      "json": "JSON Biçimi",
+      "rt": "RT Belirteçleri (.txt)",
+      "rtSummary": "Toplam {{count}} RT (satır başına bir tane), kopyalamaya veya .txt dosyası olarak kaydetmeye hazır.",
+      "rtSummaryWithSkipped": "{{count}} RT çıkarıldı (satır başına bir tane, .txt); Refresh Token içermeyen {{skipped}} hesap atlandı.",
+      "rtEmpty": "Seçilen hesapların hiçbirinde geçerli bir Refresh Token bulunmadığından (ör. yetkilendirme bekleyen hesaplar) RT dışa aktarımı oluşturulamıyor."
     },
     "importJsonFailed": "JSON içe aktarma başarısız: {{error}}",
     "importJsonHint": "Bu araçtan dışa aktarılan Qoder JSON dosyasını içe aktarın.",
@@ -10365,6 +10379,117 @@
       "fromFileDesc": "Dışa aktarılan DeepSeek JSON yedeğini veya api_key / token içeren dosyayı seçin",
       "emptyJson": "Lütfen JSON içeriğini yapıştırın",
       "importingJson": "DeepSeek JSON hesapları içe aktarılıyor..."
+    }
+  },
+  "doubao": {
+    "addAccount": "Doubao Hesabı Ekle",
+    "quickLogin": "Yeni Pencere Girişi",
+    "quickLoginTooltip": "Yalıtılmış profil oluştur ve hemen Doubao giriş penceresini aç",
+    "syncAllTooltip": "Açık Doubao pencerelerinin oturum durumunu eşitle",
+    "search": "Doubao hesap adı, UID, not veya etiket ara...",
+    "flowNotice": {
+      "title": "Doubao Çoklu Hesap Yalıtılmış Giriş Rehberi (açmak/kapatmak için tıklayın)",
+      "desc": "Her Doubao hesabı fiziksel olarak yalıtılmış kendi tarayıcı profilini (ayrı çerez ve depolama) kullanır; oturum çakışması olmadan birden fazla hesap aynı anda çalışır.",
+      "entryLabel": "Varsayılan adres:"
+    },
+    "sessions": {
+      "runningCount": "Şu anda {{count}} yalıtılmış Doubao penceresi çalışıyor",
+      "closeAll": "Tüm Pencereleri Kapat"
+    },
+    "filter": {
+      "label": "Durum filtresi",
+      "all": "Tüm Hesaplar",
+      "loggedIn": "Giriş Yapıldı",
+      "pending": "Giriş Bekliyor",
+      "running": "Pencere Açık",
+      "allTags": "Tüm Etiketler"
+    },
+    "sort": {
+      "label": "Sırala",
+      "createdAt": "Oluşturma Zamanı",
+      "lastLoginAt": "Son Giriş"
+    },
+    "status": {
+      "loggedIn": "Giriş Yapıldı",
+      "pending": "Bekliyor",
+      "expired": "Oturum Süresi Doldu",
+      "running": "Açık"
+    },
+    "card": {
+      "sessionLabel": "Oturum Belirteci",
+      "notLoggedIn": "Henüz giriş yapılmadı",
+      "cookies": "Kayıtlı Çerezler",
+      "lastLogin": "Son Giriş"
+    },
+    "table": {
+      "account": "Hesap",
+      "status": "Giriş Durumu",
+      "session": "Oturum Belirteci",
+      "lastLogin": "Son Giriş"
+    },
+    "actions": {
+      "focusWindow": "Pencereye Odaklan",
+      "openChat": "Doubao Aç",
+      "loginWindow": "Doubao Giriş",
+      "syncSession": "Oturumu Eşitle",
+      "closeWindow": "Pencereyi Kapat",
+      "editProfile": "Yeniden Adlandır / Not",
+      "resetSession": "Yalıtılmış Oturumu Temizle"
+    },
+    "empty": {
+      "title": "Henüz Doubao Hesabı Yok",
+      "filtered": "Mevcut filtreyle eşleşen hesap yok",
+      "desc": "Çerez çakışması olmadan aynı anda birden fazla Doubao hesabı kullanmak için yalıtılmış pencere oluşturun veya Cookie / SessionID içe aktarın.",
+      "quickLoginBtn": "Yalıtılmış Doubao Giriş Penceresi Aç"
+    },
+    "tabs": {
+      "webview": "Yalıtılmış Pencere",
+      "cookie": "Cookie / SessionID İçe Aktar",
+      "import": "JSON İçe Aktar"
+    },
+    "add": {
+      "webviewDesc": "Yeni hesap için yalıtılmış tarayıcı profili oluşturur ve doğrudan Doubao sayfasını açar. Pencerede giriş yapıldığında durum otomatik eşitlenir.",
+      "labelField": "Hesap Adı (İsteğe Bağlı)",
+      "labelPlaceholder": "örn. Ana Hesap / İş",
+      "noteField": "Not (İsteğe Bağlı)",
+      "notePlaceholder": "Kullanım amacını not edin",
+      "openLoginBtn": "Oluştur ve Doubao Penceresini Aç",
+      "creatingWindow": "Yalıtılmış hesap oluşturuluyor ve pencere açılıyor..."
+    },
+    "cookie": {
+      "desc": "Tarayıcıdan dışa aktarılan Doubao çerezlerini (sessionid içeren), Cookie JSON dizisini veya satır başına bir sessionid yapıştırın.",
+      "inputLabel": "Cookie / SessionID Girişi",
+      "detectedCount": "{{count}} kimlik bilgisi algılandı",
+      "detectedEmpty": "sessionid bekleniyor...",
+      "placeholder": "sessionid=xxxx; uid_tt=xxxx (satır başına bir hesap) veya Cookie JSON yapıştırın",
+      "invalid": "Geçerli bir sessionid veya Doubao çerezi bulunamadı.",
+      "importing": "{{count}} Doubao hesabı içe aktarılıyor...",
+      "success": "{{count}} Doubao hesabı başarıyla içe aktarıldı",
+      "partial": "İçe aktarma tamamlandı: {{success}} başarılı, {{fail}} başarısız",
+      "importBtn": "Hesabı İçe Aktar",
+      "batchImportBtn": "Toplu İçe Aktar ({{count}})"
+    },
+    "import": {
+      "desc": "Bu uygulamadan dışa aktarılan Doubao JSON yedeğinden çoklu hesapları geri yükleyin.",
+      "placeholder": "Doubao hesap JSON dizisini yapıştırın..."
+    },
+    "edit": {
+      "title": "Doubao Hesabını Düzenle",
+      "label": "Hesap Adı",
+      "nickname": "Takma Ad / Telefon (İsteğe Bağlı)",
+      "note": "Not"
+    },
+    "reset": {
+      "title": "Yalıtılmış Oturumu Temizle",
+      "confirm": "“{{name}}” için yalıtılmış tarayıcı çerezleri ve önbelleği temizlensin mi? Hesap kartı korunacaktır."
+    },
+    "messages": {
+      "openFailed": "Doubao penceresi açılamadı: {{error}}",
+      "windowOpened": "“{{name}}” için yalıtılmış giriş penceresi açıldı.",
+      "syncLoggedIn": "“{{name}}” için aktif oturum algılandı (çerezler şifreli kaydedildi).",
+      "syncPending": "“{{name}}” için henüz oturum algılanmadı. Önce açık pencerede giriş yapın.",
+      "syncedAll": "{{count}} aktif Doubao penceresinin durumu eşitlendi.",
+      "sessionReset": "“{{name}}” için yalıtılmış oturum önbelleği temizlendi."
     }
   }
 }

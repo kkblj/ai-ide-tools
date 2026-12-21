@@ -901,7 +901,8 @@
     "openrouter": "OpenRouter",
     "opencode": "OpenCode",
     "usageStats": "Usage Stats",
-    "deepseek": "DeepSeek"
+    "deepseek": "DeepSeek",
+    "doubao": "Doubao"
   },
   "sponsors": {
     "pageTitle": "Sponsors",
@@ -2217,6 +2218,7 @@
       "description": "Change the app background. Account cards and controls keep their current appearance.",
       "presets": "Background presets",
       "default": "Default",
+      "plain": "Plain",
       "mist": "Mist",
       "forest": "Forest",
       "dusk": "Dusk",
@@ -2353,7 +2355,8 @@
     "filter": {
       "all": "All ({{count}})",
       "pro": "PRO ({{count}})",
-      "ultra": "ULTRA ({{count}})"
+      "ultra": "ULTRA ({{count}})",
+      "abnormal": "Issues"
     },
     "filters": {
       "all": "All"
@@ -2460,8 +2463,11 @@
     "defaultGroup": "Default Group",
     "actions": {
       "viewDetails": "View details",
+      "detailsShort": "Details",
+      "moreShort": "More",
       "viewError": "View error",
       "switch": "Switch account",
+      "switchShort": "Switch",
       "switchTo": "Switch to this account",
       "delete": "Delete",
       "deleteSelected": "Delete Selected",
@@ -2605,6 +2611,14 @@
     "exportError": "Export failed: {{error}}",
     "exportModal": {
       "title": "Export JSON"
+    },
+    "exportFormat": {
+      "label": "Export Format",
+      "json": "JSON Format",
+      "rt": "RT Tokens (.txt)",
+      "rtSummary": "{{count}} RT(s) total (one per line), ready to copy or save as a .txt file.",
+      "rtSummaryWithSkipped": "Extracted {{count}} RT(s) (one per line, .txt); skipped {{skipped}} account(s) without a Refresh Token.",
+      "rtEmpty": "None of the selected accounts have a valid Refresh Token (e.g. pending authorization accounts), so RT export cannot be generated."
     },
     "importJsonFailed": "JSON import failed: {{error}}",
     "importJsonHint": "Import a Qoder JSON file exported from this tool.",
@@ -10365,6 +10379,117 @@
       "fromFileDesc": "Select an exported DeepSeek JSON backup or JSON file with api_key / token fields",
       "emptyJson": "Please paste DeepSeek account JSON content",
       "importingJson": "Importing DeepSeek JSON accounts..."
+    }
+  },
+  "doubao": {
+    "addAccount": "Add Doubao Account",
+    "quickLogin": "New Window Sign-in",
+    "quickLoginTooltip": "Create an isolated profile and open a new Doubao login window immediately",
+    "syncAllTooltip": "Sync login state of active Doubao windows",
+    "search": "Search Doubao account name, UID, note, or tags...",
+    "flowNotice": {
+      "title": "Doubao Multi-Account Isolated Login Guide (Click to expand/collapse)",
+      "desc": "Each Doubao account runs in its own physically isolated browser profile (separate cookies and storage), supporting multiple simultaneous Doubao windows without session conflicts. Sign in via SMS or Douyin QR inside the window and your session is persisted automatically.",
+      "entryLabel": "Default Entry:"
+    },
+    "sessions": {
+      "runningCount": "{{count}} isolated Doubao window(s) currently running",
+      "closeAll": "Close All Windows"
+    },
+    "filter": {
+      "label": "Filter status",
+      "all": "All Accounts",
+      "loggedIn": "Signed In",
+      "pending": "Pending Login",
+      "running": "Window Running",
+      "allTags": "All Tags"
+    },
+    "sort": {
+      "label": "Sort",
+      "createdAt": "Created Time",
+      "lastLoginAt": "Last Sign-in"
+    },
+    "status": {
+      "loggedIn": "Signed In",
+      "pending": "Pending Login",
+      "expired": "Session Expired",
+      "running": "Running"
+    },
+    "card": {
+      "sessionLabel": "Session Token",
+      "notLoggedIn": "Not signed in yet",
+      "cookies": "Saved Cookies",
+      "lastLogin": "Last Sign-in"
+    },
+    "table": {
+      "account": "Account",
+      "status": "Login Status",
+      "session": "Session Token",
+      "lastLogin": "Last Sign-in"
+    },
+    "actions": {
+      "focusWindow": "Focus Window",
+      "openChat": "Open Doubao",
+      "loginWindow": "Sign in Doubao",
+      "syncSession": "Sync Login State",
+      "closeWindow": "Close Window",
+      "editProfile": "Rename / Edit Note",
+      "resetSession": "Clear Isolated Session"
+    },
+    "empty": {
+      "title": "No Doubao Accounts Yet",
+      "filtered": "No accounts match the current filter",
+      "desc": "Create an isolated Doubao browser environment for each account to sign in with multiple accounts simultaneously without cookie conflicts, or import existing Cookies / SessionIDs.",
+      "quickLoginBtn": "Open Isolated Doubao Login Window"
+    },
+    "tabs": {
+      "webview": "Isolated Window Login",
+      "cookie": "Cookie / SessionID",
+      "import": "JSON Import"
+    },
+    "add": {
+      "webviewDesc": "Create a physically isolated browser profile and open Doubao directly. Sign in with SMS code or Douyin QR inside the window; login status syncs automatically and multiple accounts can run side by side.",
+      "labelField": "Account Name (Optional)",
+      "labelPlaceholder": "e.g. Primary / Work / Phone Last 4",
+      "noteField": "Note (Optional)",
+      "notePlaceholder": "Record purpose or account remarks",
+      "openLoginBtn": "Create & Open Doubao Login Window",
+      "creatingWindow": "Creating isolated account and opening Doubao window..."
+    },
+    "cookie": {
+      "desc": "Paste Doubao cookies exported from your browser (containing sessionid / sessionid_ss / sid_tt), a Cookie JSON array, or one sessionid per line. Supports batch import and automatic cookie injection on window launch.",
+      "inputLabel": "Cookie / SessionID Input",
+      "detectedCount": "{{count}} credential(s) detected",
+      "detectedEmpty": "Waiting for sessionid...",
+      "placeholder": "Paste sessionid=xxxx; uid_tt=xxxx (one account per line) or a Cookie JSON array",
+      "invalid": "No valid sessionid or Doubao Cookie detected.",
+      "importing": "Importing {{count}} Doubao account(s)...",
+      "success": "Successfully imported {{count}} Doubao account(s)",
+      "partial": "Import finished: {{success}} succeeded, {{fail}} failed",
+      "importBtn": "Import Account",
+      "batchImportBtn": "Batch Import ({{count}})"
+    },
+    "import": {
+      "desc": "Restore multiple Doubao accounts and session credentials from a JSON backup exported by this app.",
+      "placeholder": "Paste Doubao accounts JSON array..."
+    },
+    "edit": {
+      "title": "Edit Doubao Account",
+      "label": "Account Name",
+      "nickname": "Doubao Nickname / Phone (Optional)",
+      "note": "Note"
+    },
+    "reset": {
+      "title": "Clear Isolated Session",
+      "confirm": "Clear isolated browser cookies and cache for \"{{name}}\"? The account card will remain and you can sign in fresh next time."
+    },
+    "messages": {
+      "openFailed": "Failed to open isolated Doubao window: {{error}}",
+      "windowOpened": "Opened isolated login window for \"{{name}}\". Please complete Doubao sign-in inside the window.",
+      "syncLoggedIn": "Detected active sign-in for \"{{name}}\" (cookies encrypted and saved).",
+      "syncPending": "No active login session detected for \"{{name}}\" yet. Please sign in inside the open Doubao window first.",
+      "syncedAll": "Synced login state for {{count}} active Doubao window(s).",
+      "sessionReset": "Cleared isolated session cache for \"{{name}}\". Reopen the window to sign in with a new account."
     }
   }
 }

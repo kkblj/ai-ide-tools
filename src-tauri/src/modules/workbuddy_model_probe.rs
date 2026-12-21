@@ -5,10 +5,29 @@ mod acp;
 use acp::{looks_rate_limited, parse_acp_post_error, read_acp_reply};
 
 pub(crate) const WORKBUDDY_WEB_ENDPOINT: &str = "https://www.workbuddy.cn";
+/// WorkBuddy / CodeBuddy 统一模型推理 API 网关（支持 OpenAI 兼容 `/v2/chat/completions` 流式）。
+pub(crate) const WORKBUDDY_CHAT_ENDPOINT: &str = "https://copilot.tencent.com/v2";
 /// CodeBuddy CN 与 WorkBuddy 同构（额度共享），仅应用面域名不同。
 pub(crate) const CODEBUDDY_CN_WEB_ENDPOINT: &str = "https://www.codebuddy.cn";
+pub(crate) const CODEBUDDY_CN_CHAT_ENDPOINT: &str = "https://www.codebuddy.cn/v2";
 pub(crate) const CODEBUDDY_WEB_ENDPOINT: &str = "https://www.codebuddy.ai";
+pub(crate) const CODEBUDDY_CHAT_ENDPOINT: &str = "https://www.codebuddy.ai/v2";
 pub(crate) const WORKBUDDY_AI_WEB_ENDPOINT: &str = "https://www.workbuddy.ai";
+pub(crate) const WORKBUDDY_AI_CHAT_ENDPOINT: &str = "https://www.workbuddy.ai/v2";
+pub(crate) const WORKBUDDY_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) WorkBuddy/5.9.3 Chrome/138.0.7204.251 Electron/37.10.3 Safari/537.36";
+
+pub(crate) fn workbuddy_billing_headers(
+    account: &ProbeAccount<'_>,
+    language: &'static str,
+) -> Result<reqwest::header::HeaderMap, String> {
+    billing_headers(
+        account.access_token,
+        account.uid,
+        account.enterprise_id,
+        account.domain,
+        language,
+    )
+}
 
 /// 探测所需的账号字段（WorkBuddy / CodeBuddy CN 结构一致，抽出来复用同一套流程）。
 pub(crate) struct ProbeAccount<'a> {
@@ -45,9 +64,20 @@ fn build_client() -> Result<reqwest::Client, String> {
     build_client_with_timeout(45)
 }
 
-pub(crate) fn build_client_with_timeout(timeout_secs: u64) -> Result<reqwest::Client, String> {
+static MODEL_CATALOG_CLIENT: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
     reqwest::Client::builder()
         .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) WorkBuddy/5.9.3 Chrome/138.0.7204.251 Electron/37.10.3 Safari/537.36")
+        .connect_timeout(std::time::Duration::from_secs(5))
+        .timeout(std::time::Duration::from_secs(12))
+        .pool_idle_timeout(std::time::Duration::from_secs(90))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
+});
+
+pub(crate) fn build_client_with_timeout(timeout_secs: u64) -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .user_agent(WORKBUDDY_USER_AGENT)
+        .connect_timeout(std::time::Duration::from_secs(timeout_secs.min(30)))
         .timeout(std::time::Duration::from_secs(timeout_secs))
         .build()
         .map_err(|e| e.to_string())
@@ -314,6 +344,12 @@ fn truncate_chars(value: &str, max: usize) -> String {
     out
 }
 
+pub(crate) struct AcpChatReply {
+    pub text: String,
+    pub usage: Option<Value>,
+    pub response_model: Option<String>,
+}
+
 pub(crate) async fn read_conversation_reply(
     client: &reqwest::Client,
     api_url: &str,
@@ -324,7 +360,7 @@ pub(crate) async fn read_conversation_reply(
     enterprise_id: Option<&str>,
     timeout_secs: u64,
 ) -> Result<String, String> {
-    let outcome = acp::read_acp_reply(
+    read_conversation_reply_streaming(
         client,
         api_url,
         session_token,
@@ -333,13 +369,45 @@ pub(crate) async fn read_conversation_reply(
         prompt,
         enterprise_id,
         timeout_secs,
+        None,
+    )
+    .await
+    .map(|reply| reply.text)
+}
+
+pub(crate) async fn read_conversation_reply_streaming(
+    client: &reqwest::Client,
+    api_url: &str,
+    session_token: &str,
+    session_id: &str,
+    model: &str,
+    prompt: &str,
+    enterprise_id: Option<&str>,
+    timeout_secs: u64,
+    on_delta: Option<&(dyn Fn(String) + Send + Sync)>,
+) -> Result<AcpChatReply, String> {
+    let outcome = acp::read_acp_reply_streaming(
+        client,
+        api_url,
+        session_token,
+        session_id,
+        model,
+        prompt,
+        enterprise_id,
+        timeout_secs,
+        acp::AcpMode::Chat,
+        on_delta,
     )
     .await;
     if let Some(error) = outcome.error {
         return Err(error);
     }
     if outcome.has_prompt_result() || !outcome.text.trim().is_empty() {
-        return Ok(outcome.text);
+        return Ok(AcpChatReply {
+            text: outcome.text,
+            usage: outcome.usage,
+            response_model: outcome.response_model,
+        });
     }
     Err("WORKBUDDY_PROBE_NO_REPLY".to_string())
 }
@@ -394,13 +462,21 @@ pub(crate) async fn delete_conversation(
     account: &ProbeAccount<'_>,
     conversation_id: &str,
 ) -> Result<(), String> {
+    let redact = |error: String| {
+        if account.access_token.is_empty() {
+            error
+        } else {
+            error.replace(account.access_token, "<redacted>")
+        }
+    };
     let headers = billing_headers(
         account.access_token,
         account.uid,
         account.enterprise_id,
         account.domain,
         "en",
-    )?;
+    )
+    .map_err(redact)?;
     let response = client
         .post(format!(
             "{base}/console/as/conversations/{}/delete",
@@ -411,9 +487,9 @@ pub(crate) async fn delete_conversation(
         .json(&json!({"id": conversation_id}))
         .send()
         .await
-        .map_err(|error| error.without_url().to_string())?;
+        .map_err(|error| redact(error.without_url().to_string()))?;
     if !response.status().is_success() {
-        return Err(format!("HTTP {}", response.status().as_u16()));
+        return Err(redact(format!("HTTP {}", response.status().as_u16())));
     }
     Ok(())
 }
@@ -524,12 +600,31 @@ pub(crate) async fn fetch_cloud_models_for(
     base: &str,
     account: &ProbeAccount<'_>,
 ) -> Result<Vec<WorkbuddyCloudModel>, String> {
+    fetch_cloud_models_for_timeout(base, account, std::time::Duration::from_secs(10)).await
+}
+
+pub(crate) async fn fetch_cloud_models_for_timeout(
+    base: &str,
+    account: &ProbeAccount<'_>,
+    timeout: std::time::Duration,
+) -> Result<Vec<WorkbuddyCloudModel>, String> {
+    fetch_cloud_models_with_client(&MODEL_CATALOG_CLIENT, base, account, timeout).await
+}
+
+async fn fetch_cloud_models_with_client(
+    client: &reqwest::Client,
+    base: &str,
+    account: &ProbeAccount<'_>,
+    timeout: std::time::Duration,
+) -> Result<Vec<WorkbuddyCloudModel>, String> {
+    if account.access_token.trim().is_empty() {
+        return Err("WORKBUDDY_PROBE_TOKEN_EMPTY".into());
+    }
     let scope = account
         .enterprise_id
         .filter(|s| !s.trim().is_empty())
         .unwrap_or("personal")
         .to_string();
-    let client = build_client()?;
     let headers = billing_headers(
         account.access_token,
         account.uid,
@@ -544,7 +639,7 @@ pub(crate) async fn fetch_cloud_models_for(
             urlencoding::encode(&scope)
         ))
         .headers(headers)
-        .timeout(std::time::Duration::from_secs(15))
+        .timeout(timeout)
         .send()
         .await
         .map_err(|error| error.without_url().to_string())?

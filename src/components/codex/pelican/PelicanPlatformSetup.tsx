@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Info } from 'lucide-react';
+import { Info, RefreshCw } from 'lucide-react';
 import { useCodexPelicanStore } from '../../../stores/useCodexPelicanStore';
 import { useAccountStore } from '../../../stores/useAccountStore';
 import { useClaudeAccountStore } from '../../../stores/useClaudeAccountStore';
@@ -40,6 +40,12 @@ import {
   type PelicanBenchmark,
 } from './pelicanBenchmarks';
 import { defaultPelicanConcurrency, parsePelicanConcurrency } from './pelicanSetupModel';
+import {
+  getInitialPelicanModelOptions,
+  loadPelicanPlatformModels,
+  pelicanFallbackModels,
+  pelicanModelScopeKey,
+} from './pelicanModelCache';
 import { pelicanError } from './pelicanUtils';
 
 interface PlatformAccountChoice {
@@ -48,6 +54,44 @@ interface PlatformAccountChoice {
   context: string[];
   plan?: string | null;
   tags?: string[] | null;
+  modelScope?: string | null;
+}
+
+const ACCOUNT_SCOPED_MODEL_PLATFORMS = new Set<PelicanPlatform>([
+  'workbuddy',
+  'codebuddy_cn',
+  'codebuddy',
+  'workbuddy_ai',
+  'claude',
+  'grok',
+  'github_copilot',
+  'kiro',
+]);
+
+function kiroProfileArn(account: { kiro_profile_raw?: unknown; kiro_auth_token_raw?: unknown }): string | null {
+  for (const source of [account.kiro_profile_raw, account.kiro_auth_token_raw]) {
+    if (!source || typeof source !== 'object' || Array.isArray(source)) continue;
+    const record = source as Record<string, unknown>;
+    for (const key of ['arn', 'profileArn', 'profile_arn']) {
+      const value = record[key];
+      if (typeof value === 'string' && value.trim()) {
+        return value.trim();
+      }
+    }
+  }
+  return null;
+}
+
+function kiroModelScope(account: {
+  idc_region?: string | null;
+  kiro_profile_raw?: unknown;
+  kiro_auth_token_raw?: unknown;
+}): string {
+  const arn = kiroProfileArn(account);
+  const arnRegion = arn?.split(':')[3]?.trim() || '';
+  const candidate = arnRegion || account.idc_region?.trim() || '';
+  const region = /^[A-Za-z0-9-]+$/.test(candidate) ? candidate : 'us-east-1';
+  return `${region}:${arn ? 'idc' : 'std'}`;
 }
 
 const SUPPORTED_T3_DRIVERS = new Set<T3CodeDriverKind>([
@@ -187,6 +231,7 @@ function usePlatformAccountChoices(platform: PelicanPlatform): {
             ),
             plan: a.plan_type ?? a.auth_mode ?? null,
             tags: a.tags,
+            modelScope: a.id,
           })),
           excludedCount: claudeAccounts.length - eligible.length,
           loading: false,
@@ -200,6 +245,7 @@ function usePlatformAccountChoices(platform: PelicanPlatform): {
             context: [a.auth_mode, a.api_model].filter((v): v is string => Boolean(v)),
             plan: a.quota?.subscriptionTier ?? a.auth_mode ?? null,
             tags: a.tags,
+            modelScope: a.id,
           })),
           excludedCount: 0,
           loading: false,
@@ -224,6 +270,7 @@ function usePlatformAccountChoices(platform: PelicanPlatform): {
             context: a.nickname && a.email && a.nickname !== a.email ? [a.email] : [],
             plan: a.plan_type ?? null,
             tags: a.tags,
+            modelScope: a.enterprise_id?.trim() || 'personal',
           })),
           excludedCount: 0,
           loading: false,
@@ -236,6 +283,7 @@ function usePlatformAccountChoices(platform: PelicanPlatform): {
             context: a.nickname && a.email && a.nickname !== a.email ? [a.email] : [],
             plan: a.plan_type ?? null,
             tags: a.tags,
+            modelScope: a.enterprise_id?.trim() || 'personal',
           })),
           excludedCount: 0,
           loading: false,
@@ -248,6 +296,7 @@ function usePlatformAccountChoices(platform: PelicanPlatform): {
             context: a.nickname && a.email && a.nickname !== a.email ? [a.email] : [],
             plan: a.plan_type ?? null,
             tags: a.tags,
+            modelScope: a.enterprise_id?.trim() || 'personal',
           })),
           excludedCount: 0,
           loading: false,
@@ -260,6 +309,7 @@ function usePlatformAccountChoices(platform: PelicanPlatform): {
             context: a.nickname && a.email && a.nickname !== a.email ? [a.email] : [],
             plan: a.plan_type ?? null,
             tags: a.tags,
+            modelScope: a.enterprise_id?.trim() || 'personal',
           })),
           excludedCount: 0,
           loading: false,
@@ -272,6 +322,7 @@ function usePlatformAccountChoices(platform: PelicanPlatform): {
             context: a.github_email && a.github_login && a.github_email !== a.github_login ? [a.github_login] : [],
             plan: a.copilot_plan ?? null,
             tags: a.tags,
+            modelScope: a.copilot_plan?.trim() || a.id,
           })),
           excludedCount: 0,
           loading: false,
@@ -326,6 +377,7 @@ function usePlatformAccountChoices(platform: PelicanPlatform): {
             context: [a.login_provider].filter((v): v is string => Boolean(v)),
             plan: a.plan_name ?? null,
             tags: a.tags,
+            modelScope: kiroModelScope(a),
           })),
           excludedCount: 0,
           loading: false,
@@ -418,8 +470,17 @@ export function PelicanPlatformSetup({
     String(effectiveMode === 'accounts' ? defaultPelicanConcurrency(initialIds.length || 1) : draft.concurrency),
   );
   const concurrencyManuallyEdited = useRef(false);
+  const modelManuallyEdited = useRef(false);
+  const modelInputId = useId();
   const [search, setSearch] = useState('');
-  const [modelOptions, setModelOptions] = useState<PelicanModelOption[]>([]);
+  const requiresAccountAnchor = ACCOUNT_SCOPED_MODEL_PLATFORMS.has(platform);
+  const [modelOptions, setModelOptions] = useState<PelicanModelOption[]>(() => {
+    if (!supportsDirect || effectiveMode !== 'accounts') return [];
+    return requiresAccountAnchor
+      ? pelicanFallbackModels(platform)
+      : getInitialPelicanModelOptions(platform).options;
+  });
+  const [modelsLoading, setModelsLoading] = useState(false);
   const [providersValid, setProvidersValid] = useState(true);
   const [localBusy, setBusy] = useState(false);
   const [fieldError, setFieldError] = useState<string | null>(null);
@@ -430,6 +491,10 @@ export function PelicanPlatformSetup({
   useEffect(() => {
     setSelected(new Set(initialIds));
   }, [platform, initialIds]);
+
+  useEffect(() => {
+    modelManuallyEdited.current = false;
+  }, [platform]);
 
   const selectedIds = useMemo(
     () => choices.filter((choice) => selected.has(choice.id)).map((choice) => choice.id),
@@ -443,28 +508,100 @@ export function PelicanPlatformSetup({
     }
   }, [selectedIds.length, effectiveMode]);
 
-  const firstAccountId = selectedIds[0] ?? choices[0]?.id;
+  const anchorChoice = useMemo(() => {
+    const firstSelectedId = selectedIds[0];
+    if (firstSelectedId) {
+      return choices.find((choice) => choice.id === firstSelectedId) ?? choices[0];
+    }
+    return choices[0];
+  }, [choices, selectedIds]);
+  const anchorAccountIdRef = useRef<string | undefined>(anchorChoice?.id);
+  anchorAccountIdRef.current = anchorChoice?.id;
+  const rawScopeHint = anchorChoice?.modelScope ?? undefined;
+  const modelScopeKey = pelicanModelScopeKey(platform, rawScopeHint);
+  const scopeHintRef = useRef<string | undefined>(rawScopeHint);
+  scopeHintRef.current = rawScopeHint;
+  const modelRequestTokenRef = useRef(0);
+
+  const hasAnchorChoice = Boolean(anchorChoice);
+
+  const applyFetchedModels = useCallback(
+    (list: PelicanModelOption[]) => {
+      if (list.length === 0) return;
+      setModelOptions(list);
+      if (modelManuallyEdited.current) return;
+      const current = useCodexPelicanStore.getState().draft.model.trim();
+      if (!current) {
+        const next = list.find((item) => item.recommended) ?? list[0];
+        updateDraft({ model: next.id });
+      }
+    },
+    [updateDraft],
+  );
+
+  const triggerModelRefresh = useCallback(
+    async (force: boolean) => {
+      if (!supportsDirect || effectiveMode !== 'accounts') return;
+      if (requiresAccountAnchor && !anchorAccountIdRef.current) {
+        setModelOptions(pelicanFallbackModels(platform));
+        setModelsLoading(false);
+        return;
+      }
+      const token = ++modelRequestTokenRef.current;
+      setModelsLoading(true);
+      try {
+        const { options } = await loadPelicanPlatformModels(
+          platform,
+          anchorAccountIdRef.current,
+          scopeHintRef.current,
+          listPelicanPlatformModels,
+          { force },
+        );
+        if (modelRequestTokenRef.current === token) {
+          applyFetchedModels(options);
+        }
+      } finally {
+        if (modelRequestTokenRef.current === token) {
+          setModelsLoading(false);
+        }
+      }
+    },
+    [applyFetchedModels, effectiveMode, modelScopeKey, platform, requiresAccountAnchor, supportsDirect],
+  );
+
   useEffect(() => {
     if (!supportsDirect || effectiveMode !== 'accounts') {
+      modelRequestTokenRef.current += 1;
       setModelOptions([]);
+      setModelsLoading(false);
       return;
     }
-    let disposed = false;
-    void listPelicanPlatformModels(platform, firstAccountId)
-      .then((list) => {
-        if (disposed) return;
-        setModelOptions(list);
-        const current = useCodexPelicanStore.getState().draft.model;
-        if (list.length > 0 && !list.some((item) => item.id === current)) {
-          const next = list.find((item) => item.recommended) ?? list[0];
-          updateDraft({ model: next.id });
-        }
-      })
-      .catch(() => {
-        if (!disposed) setModelOptions([]);
-      });
-    return () => { disposed = true; };
-  }, [platform, firstAccountId, supportsDirect, effectiveMode]);
+    if (requiresAccountAnchor && !hasAnchorChoice) {
+      modelRequestTokenRef.current += 1;
+      applyFetchedModels(pelicanFallbackModels(platform));
+      setModelsLoading(false);
+      return;
+    }
+    const initial = getInitialPelicanModelOptions(platform, scopeHintRef.current);
+    applyFetchedModels(initial.options);
+    if (initial.isFresh) {
+      setModelsLoading(false);
+      return;
+    }
+    void triggerModelRefresh(false);
+    return () => {
+      modelRequestTokenRef.current += 1;
+    };
+  }, [
+    applyFetchedModels,
+    effectiveMode,
+    hasAnchorChoice,
+    modelScopeKey,
+    platform,
+    requiresAccountAnchor,
+    supportsDirect,
+    triggerModelRefresh,
+  ]);
 
   const { model, prompt, effort } = draft;
   const setModel = (next: string) => updateDraft({ model: next });
@@ -628,33 +765,52 @@ export function PelicanPlatformSetup({
 
       <div className="pelican-fields">
         {!providerMode && (
-          <label>
-            {t('pelican.model')}
+          <div className="pelican-model-field">
+            <label htmlFor={modelInputId}>{t('pelican.model')}</label>
             <input
+              id={modelInputId}
               data-field="model"
               value={model}
               maxLength={128}
               disabled={busy}
               aria-invalid={fieldError === 'model'}
-              onChange={(event) => { setModel(event.target.value); fieldChanged(); }}
+              onChange={(event) => {
+                modelManuallyEdited.current = true;
+                setModel(event.target.value);
+                fieldChanged();
+              }}
             />
             {fieldError === 'model' && <span className="pelican-field-error" role="alert">{t('pelican.required')}</span>}
-            {modelOptions.length > 0 && (
-              <SingleSelectDropdown
-                value={modelOptions.find((opt) => opt.id === model)?.id ?? ''}
-                options={modelOptions.map((opt) => ({ value: opt.id, label: opt.label }))}
-                placeholder={t('pelican.model')}
-                ariaLabel={t('pelican.model')}
-                disabled={busy}
-                onChange={(id) => {
-                  if (id) {
-                    setModel(id);
-                    fieldChanged();
-                  }
-                }}
-              />
+            {supportsDirect && effectiveMode === 'accounts' && (
+              <div className="pelican-model-picker-row">
+                <SingleSelectDropdown
+                  value={modelOptions.find((opt) => opt.id === model)?.id ?? ''}
+                  options={modelOptions.map((opt) => ({ value: opt.id, label: opt.label }))}
+                  placeholder={modelsLoading ? t('common.loading') : t('pelican.model')}
+                  ariaLabel={t('pelican.model')}
+                  disabled={busy}
+                  search={modelOptions.length > 6 ? { label: t('common.search'), emptyLabel: t('common.noData') } : undefined}
+                  onChange={(id) => {
+                    if (id) {
+                      modelManuallyEdited.current = true;
+                      setModel(id);
+                      fieldChanged();
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  className="btn btn-secondary pelican-model-refresh-btn"
+                  disabled={busy || modelsLoading || (requiresAccountAnchor && !hasAnchorChoice)}
+                  aria-label={t('common.refresh')}
+                  title={modelsLoading ? t('common.loading') : t('common.refresh')}
+                  onClick={() => { void triggerModelRefresh(true); }}
+                >
+                  <RefreshCw size={14} className={modelsLoading ? 'pelican-spinner' : undefined} />
+                </button>
+              </div>
             )}
-          </label>
+          </div>
         )}
 
         {showEffort && (

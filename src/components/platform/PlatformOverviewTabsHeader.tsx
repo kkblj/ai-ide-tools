@@ -13,6 +13,7 @@ import { TraeCnIcon, TraeIcon, TraeSoloCnIcon, TraeSoloIcon } from '../icons/Tra
 import { WorkbuddyIcon } from '../icons/WorkbuddyIcon';
 import { MinimaxCodeIcon } from '../icons/MinimaxCodeIcon';
 import { DeepSeekIcon } from '../icons/DeepSeekIcon';
+import { DoubaoIcon } from '../icons/DoubaoIcon';
 import { ZedIcon } from '../icons/ZedIcon';
 import { ZcodeIcon } from '../icons/ZcodeIcon';
 import { T3CodeIcon } from '../icons/T3CodeIcon';
@@ -57,7 +58,8 @@ export type PlatformOverviewHeaderId =
   | 'workbuddy'
   | 'workbuddy_ai'
   | 'minimaxcode'
-  | 'deepseek';
+  | 'deepseek'
+  | 'doubao';
 
 interface PlatformOverviewTabsHeaderProps<T extends string> {
   platform: PlatformOverviewHeaderId;
@@ -163,6 +165,10 @@ const CONFIGS: Record<PlatformOverviewHeaderId, PlatformOverviewConfig> = {
   deepseek: {
     platformLabel: 'DeepSeek',
     overviewIcon: <DeepSeekIcon className="tab-icon" />,
+  },
+  doubao: {
+    platformLabel: '豆包',
+    overviewIcon: <DoubaoIcon className="tab-icon" />,
   },
 };
 

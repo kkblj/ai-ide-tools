@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-const { existsSync, readdirSync, statSync } = require("node:fs");
+const { existsSync, readdirSync, realpathSync, statSync } = require("node:fs");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 
@@ -33,7 +33,9 @@ if (paths.length === 0 && !existsSync(path.resolve("tests"))) {
 const roots = paths.length > 0 ? paths : ["src", "tests"];
 let files;
 try {
-  files = [...new Set(roots.flatMap((root) => collectTests(path.resolve(root))))].sort();
+  files = [
+    ...new Set(roots.flatMap((root) => collectTests(realpathSync.native(path.resolve(root))))),
+  ].sort();
 } catch (error) {
   console.error(error.message);
   process.exit(1);
@@ -46,6 +48,7 @@ if (files.length === 0) {
 console.log(`Running ${files.length} TypeScript test files.`);
 const tsxCli = path.join(__dirname, "..", "node_modules", "tsx", "dist", "cli.mjs");
 const result = spawnSync(process.execPath, [tsxCli, "--test", ...files], {
+  cwd: realpathSync.native(process.cwd()),
   stdio: "inherit",
 });
 

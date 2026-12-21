@@ -22,12 +22,12 @@ const API_CACHE_DIR: &str = "cache/quota_api_v1_desktop";
 const API_CACHE_VERSION: u8 = 2;
 const API_CACHE_TTL_MS: i64 = 60_000;
 const DEFAULT_CLOUD_CODE_IDE_VERSION: &str = "2.25.0";
-const DEFAULT_CLOUD_CODE_CL: &str = "1003475615";
+const DEFAULT_CLOUD_CODE_CL: &str = "1023160026";
 const DEFAULT_LOAD_CODE_ASSIST_UA_OS: &str = "windows";
 const DEFAULT_LOAD_CODE_ASSIST_UA_ARCH: &str = "amd64";
 const DEFAULT_GOOGLE_API_NODEJS_CLIENT_VERSION: &str = "10.3.0";
 const DEFAULT_CLOUD_CODE_USER_AGENT: &str =
-    "antigravity/2.25.0 (aidev_client; os_type=windows; arch=amd64; cl=1003475615)";
+    "antigravity/hub/2.33.0 (aidev_client; os_type=windows; arch=amd64; cl=1023160026)";
 const DEFAULT_LOAD_CODE_ASSIST_USER_AGENT: &str =
     "antigravity/2.25.0 windows/amd64 google-api-nodejs-client/10.3.0";
 const DEFAULT_X_GOOG_API_CLIENT_NODE_VERSION: &str = "22.21.1";
@@ -188,16 +188,17 @@ fn build_load_code_assist_user_agent() -> String {
 }
 
 fn build_cloud_code_user_agent() -> String {
-    let ide_version = official_antigravity_version_for_cloud_code();
-    let os = load_code_assist_user_agent_os();
-    let arch = load_code_assist_user_agent_arch();
-    if ide_version.trim().is_empty() || os.trim().is_empty() || arch.trim().is_empty() {
-        return DEFAULT_CLOUD_CODE_USER_AGENT.to_string();
+    if let (Some(version), Some(cl)) = (
+        env_var_trimmed("ANTIGRAVITY_HUB_VERSION"),
+        env_var_trimmed("ANTIGRAVITY_HUB_CL"),
+    ) {
+        return format!(
+            "antigravity/hub/{} (aidev_client; os_type=windows; arch=amd64; cl={})",
+            version, cl
+        );
     }
-    format!(
-        "antigravity/{} (aidev_client; os_type={}; arch={}; cl={})",
-        ide_version, os, arch, DEFAULT_CLOUD_CODE_CL
-    )
+    let _ = DEFAULT_CLOUD_CODE_CL;
+    DEFAULT_CLOUD_CODE_USER_AGENT.to_string()
 }
 
 fn load_code_assist_user_agent() -> String {
@@ -1130,7 +1131,7 @@ pub async fn fetch_quota_with_context(
     let payload = effective_project_id
         .as_ref()
         .map(|id| json!({ "project": id }))
-        .unwrap_or_else(|| json!({}));
+        .unwrap_or_else(|| json!({ "project": "aicode-consumers" }));
     let cloud_code_user_agent = build_cloud_code_user_agent();
 
     let max_retries = 3;

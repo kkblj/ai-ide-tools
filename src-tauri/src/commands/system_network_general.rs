@@ -83,6 +83,14 @@ fn persist_network_config(
         if next_report_enabled && next_report_token.is_empty() {
             return Err("网页查询服务 token 不能为空".to_string());
         }
+        if next_report_enabled
+            && next_report_token
+                .eq_ignore_ascii_case(crate::modules::web_report::DEFAULT_PLACEHOLDER_REPORT_TOKEN)
+        {
+            return Err(
+                "网页查询服务不能使用默认占位 token（change-this-token），请先修改".to_string(),
+            );
+        }
         if next_global_proxy_enabled && next_global_proxy_url.is_empty() {
             return Err("启用全局代理时，代理地址不能为空".to_string());
         }

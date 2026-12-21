@@ -24,6 +24,7 @@ import {
   buildKiroAccountPresentation,
   buildMiniMaxCodeAccountPresentation,
   buildDeepSeekAccountPresentation,
+  buildDoubaoAccountPresentation,
   buildQoderAccountPresentation,
   buildZcodeAccountPresentation,
   buildT3codeAccountPresentation,
@@ -70,6 +71,8 @@ import { useWorkbuddyAiAccountStore } from '../stores/useWorkbuddyAiAccountStore
 import { useWorkbuddyAccountStore } from '../stores/useWorkbuddyAccountStore';
 import { useMinimaxCodeAccountStore } from '../stores/useMinimaxCodeAccountStore';
 import { useDeepSeekAccountStore } from '../stores/useDeepSeekAccountStore';
+import { useDoubaoAccountStore } from '../stores/useDoubaoAccountStore';
+import { openDoubaoWebview } from '../services/doubaoService';
 import { useZedAccountStore } from '../stores/useZedAccountStore';
 import { useCodebuddyCnInstanceStore } from '../stores/useCodebuddyCnInstanceStore';
 import { useAntigravityLegacyInstanceStore } from '../stores/useAntigravityLegacyInstanceStore';
@@ -128,6 +131,7 @@ import {
   ACCOUNTS_CHANGED_EVENT,
   ACTIVE_PLATFORM_FOCUS_EVENT,
   CURRENT_ACCOUNT_CHANGED_EVENT,
+  emitCurrentAccountChanged,
   persistFloatingCardPlatform,
   type AccountSyncEventPayload,
   type ActivePlatformFocusPayload,
@@ -168,6 +172,7 @@ type FloatingCardAccount =
   | ReturnType<typeof useWorkbuddyAccountStore.getState>['accounts'][number]
   | ReturnType<typeof useMinimaxCodeAccountStore.getState>['accounts'][number]
   | ReturnType<typeof useDeepSeekAccountStore.getState>['accounts'][number]
+  | ReturnType<typeof useDoubaoAccountStore.getState>['accounts'][number]
   | ReturnType<typeof useZedAccountStore.getState>['accounts'][number];
 
 type FloatingCardInstanceStoreApi = Pick<
@@ -246,6 +251,7 @@ function resolveInstanceStoreApi(platformId: PlatformId): FloatingCardInstanceSt
       return useT3codeInstanceStore.getState();
     case 'zed':
     case 'deepseek':
+    case 'doubao':
     case 'gemini':
     case 'opencode':
     case 'openclaw':
@@ -338,6 +344,10 @@ export function FloatingCardWindow() {
     accounts: deepseekAccounts,
     currentAccountId: deepseekCurrentId,
   } = useDeepSeekAccountStore();
+  const {
+    accounts: doubaoAccounts,
+    currentAccountId: doubaoCurrentId,
+  } = useDoubaoAccountStore();
   const {
     accounts: zedAccounts,
     currentAccountId: zedCurrentId,
@@ -568,6 +578,9 @@ export function FloatingCardWindow() {
           break;
         case 'deepseek':
           await useDeepSeekAccountStore.getState().fetchAccounts();
+          break;
+        case 'doubao':
+          await useDoubaoAccountStore.getState().fetchAccounts();
           break;
         case 'zed':
           await useZedAccountStore.getState().fetchAccounts();
@@ -873,6 +886,10 @@ export function FloatingCardWindow() {
     () => resolveCurrentAccountById(deepseekAccounts, deepseekCurrentId),
     [deepseekAccounts, deepseekCurrentId],
   );
+  const doubaoCurrent = useMemo(
+    () => resolveCurrentAccountById(doubaoAccounts, doubaoCurrentId),
+    [doubaoAccounts, doubaoCurrentId],
+  );
   const zedCurrent = useMemo(
     () => resolveCurrentAccountById(zedAccounts, zedCurrentId),
     [zedAccounts, zedCurrentId],
@@ -969,6 +986,11 @@ export function FloatingCardWindow() {
           accounts: deepseekAccounts,
           actualCurrentAccount: deepseekCurrent,
         };
+      case 'doubao':
+        return {
+          accounts: doubaoAccounts,
+          actualCurrentAccount: doubaoCurrent,
+        };
       case 'zed':
         return {
           accounts: zedAccounts,
@@ -1025,6 +1047,8 @@ export function FloatingCardWindow() {
     minimaxCodeCurrent,
     deepseekAccounts,
     deepseekCurrent,
+    doubaoAccounts,
+    doubaoCurrent,
     zedAccounts,
     zedCurrent,
     zcodeAccounts,
@@ -1191,6 +1215,8 @@ export function FloatingCardWindow() {
         return buildMiniMaxCodeAccountPresentation(viewedAccount as typeof minimaxCodeAccounts[number], t);
       case 'deepseek':
         return buildDeepSeekAccountPresentation(viewedAccount as typeof deepseekAccounts[number], t);
+      case 'doubao':
+        return buildDoubaoAccountPresentation(viewedAccount as typeof doubaoAccounts[number], t);
       case 'zed':
         return buildZedAccountPresentation(viewedAccount as typeof zedAccounts[number], t);
       case 'zcode':
@@ -1214,6 +1240,7 @@ export function FloatingCardWindow() {
     kiroAccounts,
     minimaxCodeAccounts,
     deepseekAccounts,
+    doubaoAccounts,
     qoderAccounts,
     selectedPlatform,
     t,
@@ -1328,6 +1355,9 @@ export function FloatingCardWindow() {
             break;
           case 'deepseek':
             await useDeepSeekAccountStore.getState().refreshToken(viewedAccount.id);
+            break;
+          case 'doubao':
+            await useDoubaoAccountStore.getState().refreshToken(viewedAccount.id);
             break;
           case 'zed':
             await useZedAccountStore.getState().refreshToken(viewedAccount.id);
@@ -1473,6 +1503,15 @@ export function FloatingCardWindow() {
             break;
           case 'deepseek':
             await useDeepSeekAccountStore.getState().switchAccount(viewedAccount.id);
+            break;
+          case 'doubao':
+            await openDoubaoWebview(viewedAccount.id);
+            await useDoubaoAccountStore.getState().fetchCurrentAccountId();
+            await emitCurrentAccountChanged({
+              platformId: 'doubao',
+              accountId: viewedAccount.id,
+              reason: 'switch',
+            });
             break;
           case 'zed':
             await useZedAccountStore.getState().switchAccount(viewedAccount.id);

@@ -494,3 +494,157 @@ fn switch_presync_persists_current_rotated_refresh_token_before_overwrite() {
         Some("rt-rotated")
     );
 }
+
+#[tokio::test]
+async fn switch_post_stop_preserves_actual_on_disk_owner_even_when_index_points_elsewhere() {
+    let _lock = crate::modules::test_support::env_lock()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    let env = TestEnvGuard::new("codex-switch-post-stop-owner-test");
+    let mut owner = upsert_account(make_codex_tokens(
+        "owner@example.com",
+        "acc-owner",
+        "org-owner",
+        "old-owner",
+        "rt-owner-old",
+    ))
+    .expect("seed owner");
+    owner.token_updated_at = Some(1);
+    save_account(&owner).expect("make owner credential older than shutdown flush");
+    let other = upsert_account(make_codex_tokens(
+        "other@example.com",
+        "acc-other",
+        "org-other",
+        "other",
+        "rt-other",
+    ))
+    .expect("seed other");
+    let target = upsert_account(make_codex_tokens(
+        "target@example.com",
+        "acc-target",
+        "org-target",
+        "target",
+        "rt-target",
+    ))
+    .expect("seed target");
+    // 故意让 index.current_account_id 指向 other，模拟索引与磁盘实际凭据归属错位。
+    let mut index = load_account_index();
+    index.current_account_id = Some(other.id.clone());
+    save_account_index(&index).expect("override current_account_id");
+
+    let rotated_during_shutdown = make_codex_tokens(
+        "owner@example.com",
+        "acc-owner",
+        "org-owner",
+        "new-owner-on-exit",
+        "rt-owner-new",
+    );
+    let codex_home = env.codex_home();
+    let switched = super::switch_account_managed_with_before_commit(&target.id, || {
+        let codex_home = codex_home.clone();
+        let rotated_during_shutdown = rotated_during_shutdown.clone();
+        async move {
+            write_oauth_auth_file(&codex_home, &rotated_during_shutdown, "acc-owner");
+            Ok(())
+        }
+    })
+    .await
+    .expect("switch succeeds");
+    assert_eq!(switched.id, target.id);
+    let saved_owner = load_account(&owner.id).expect("reload owner");
+    assert_eq!(saved_owner.tokens.access_token, rotated_during_shutdown.access_token);
+    assert_eq!(saved_owner.tokens.refresh_token.as_deref(), Some("rt-owner-new"));
+}
+
+#[tokio::test]
+async fn unauthorized_recovery_adopts_fresh_official_store_token_and_defers_recent_switch() {
+    let _lock = crate::modules::test_support::env_lock()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    let env = TestEnvGuard::new("codex-401-recovery-test");
+    let old_tokens = make_codex_tokens(
+        "recover@example.com",
+        "acc-recover",
+        "org-recover",
+        "stale-at",
+        "rt-old",
+    );
+    let mut account = upsert_account(old_tokens.clone()).expect("seed account");
+    account.token_updated_at = Some(1);
+    account.last_switched_at = Some(chrono::Utc::now().timestamp());
+    save_account(&account).expect("update account timestamp");
+    write_oauth_auth_file(&env.codex_home(), &old_tokens, "acc-recover");
+
+    // 刚切号且官方目录仍是当前 refresh_token、尚未落盘新 token 时，应暂缓而不是误报撤销。
+    let deferred = super::recover_account_after_unauthorized_with_snapshot(
+        &account.id,
+        account.token_generation,
+        &old_tokens.access_token,
+        "test-401",
+        Some(super::CodexQuotaRuntimeSnapshot::empty()),
+        std::time::Duration::from_millis(0),
+    )
+    .await
+    .expect("defer recently switched");
+    assert!(matches!(
+        deferred,
+        super::CodexUnauthorizedRecovery::DeferredToRunningClient
+    ));
+
+    // 官方目录落盘轮换后的新 token 后，401 自愈应直接采纳并返回 Recovered。
+    let rotated_tokens = make_codex_tokens(
+        "recover@example.com",
+        "acc-recover",
+        "org-recover",
+        "fresh-at",
+        "rt-new",
+    );
+    write_oauth_auth_file(&env.codex_home(), &rotated_tokens, "acc-recover");
+    let recovered = super::recover_account_after_unauthorized_with_snapshot(
+        &account.id,
+        account.token_generation,
+        &old_tokens.access_token,
+        "test-401",
+        Some(super::CodexQuotaRuntimeSnapshot::empty()),
+        std::time::Duration::from_millis(0),
+    )
+    .await
+    .expect("recover from official store");
+    match recovered {
+        super::CodexUnauthorizedRecovery::Recovered(updated) => {
+            assert_eq!(updated.tokens.access_token, rotated_tokens.access_token);
+            assert_eq!(updated.tokens.refresh_token.as_deref(), Some("rt-new"));
+        }
+        _ => panic!("expected Recovered from official store"),
+    }
+}
+
+#[test]
+fn reauth_upsert_clears_stale_subscription_query_error() {
+    let _lock = crate::modules::test_support::env_lock()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    let _env = TestEnvGuard::new("codex-reauth-clears-sub-error");
+    let initial = make_codex_tokens(
+        "sub@example.com",
+        "acc-sub",
+        "org-sub",
+        "at-1",
+        "rt-1",
+    );
+    let mut account = upsert_account(initial).expect("seed account");
+    account.subscription_query_last_error = Some("403 Forbidden".into());
+    account.subscription_query_next_retry_at = Some(9_999_999_999);
+    save_account(&account).expect("save account with stale subscription error");
+
+    let renewed = make_codex_tokens(
+        "sub@example.com",
+        "acc-sub",
+        "org-sub",
+        "at-2",
+        "rt-2",
+    );
+    let updated = upsert_account_for_reauth(renewed, &account.id).expect("reauth upsert");
+    assert!(updated.subscription_query_last_error.is_none());
+    assert!(updated.subscription_query_next_retry_at.is_none());
+}

@@ -56,8 +56,12 @@
 .pelican-canvas-placeholder > .pelican-cell-actions { margin-top: 2px; }
 
 .pelican-setup { display: flex; flex-direction: column; gap: 13px; }
-.pelican-setup label { display: flex; flex-direction: column; gap: 7px; }
+.pelican-setup label, .pelican-model-field { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
+.pelican-model-picker-row { display: flex; align-items: stretch; gap: 6px; min-width: 0; }
+.pelican-model-picker-row > .single-select-dropdown { flex: 1 1 auto; min-width: 0; }
+.pelican-dialog .pelican-model-refresh-btn { flex-shrink: 0; width: 40px; min-height: 40px; padding: 0; border-radius: 10px; }
 .pelican-fields { display: grid; grid-template-columns: minmax(0, 2fr) minmax(130px, 1fr) minmax(100px, 1fr); gap: 12px; }
+.pelican-fields > * { min-width: 0; }
 .pelican-muted { color: var(--text-secondary, #627084); line-height: 1.6; overflow-wrap: anywhere; }
 .pelican-setup p { margin: 0; }
 .pelican-actions, .pelican-inline { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }

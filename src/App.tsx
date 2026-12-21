@@ -201,6 +201,9 @@ const CliAccountsPage = lazy(() => import('./pages/CliAccountsPage').then((modul
 const DeepSeekAccountsPage = lazy(() =>
   import('./pages/DeepSeekAccountsPage').then((module) => ({ default: module.DeepSeekAccountsPage })),
 );
+const DoubaoAccountsPage = lazy(() =>
+  import('./pages/DoubaoAccountsPage').then((module) => ({ default: module.DoubaoAccountsPage })),
+);
 const ZedAccountsPage = lazy(() =>
   import('./pages/ZedAccountsPage').then((module) => ({ default: module.ZedAccountsPage })),
 );
@@ -280,6 +283,7 @@ const RENDERABLE_PAGE_VALUES: readonly Page[] = [
   'workbuddy_ai',
   'minimaxcode',
   'deepseek',
+  'doubao',
   ...CLI_ACCOUNT_PAGES,
   'zed',
   'instances',
@@ -323,6 +327,7 @@ const TOP_PROMO_PAGE_PLATFORM_TARGETS: Partial<Record<Page, readonly string[]>> 
   workbuddy_ai: ['workbuddy-ai', 'workbuddy'],
   minimaxcode: ['minimaxcode'],
   deepseek: ['deepseek'],
+  doubao: ['doubao'],
   gemini: ['gemini'],
   opencode: ['opencode'],
   openclaw: ['openclaw'],
@@ -3932,6 +3937,9 @@ function MainApp() {
           ))}
           <VisibleBootPage when={page === 'deepseek'}>
             <DeepSeekAccountsPage />
+          </VisibleBootPage>
+          <VisibleBootPage when={page === 'doubao'}>
+            <DoubaoAccountsPage />
           </VisibleBootPage>
           <VisibleBootPage when={page === 'zed'}>
             <ZedAccountsPage />

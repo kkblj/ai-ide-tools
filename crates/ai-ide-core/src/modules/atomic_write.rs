@@ -1,8 +1,11 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::de::DeserializeOwned;
+
+static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn format_io_error(action: &str, path: &Path, err: &std::io::Error) -> String {
     format!("{}失败: path={}, error={}", action, path.display(), err)
@@ -22,14 +25,16 @@ fn build_temp_file_path(parent: &Path, target: &Path, suffix: &str) -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
+    let seq = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
     parent.join(format!(
-        ".{}.tmp.{}.{}.{}",
+        ".{}.tmp.{}.{}.{}.{}",
         target
             .file_name()
             .and_then(|item| item.to_str())
             .unwrap_or("file"),
         std::process::id(),
         unique,
+        seq,
         suffix
     ))
 }
@@ -67,6 +72,7 @@ pub fn quarantine_file(path: &Path, reason: &str) -> Result<Option<PathBuf>, Str
         unique_timestamp_nanos()
     ));
     let prefix = format!("{}.{}.", file_name, safe_reason);
+    fs::rename(path, &quarantine_path).map_err(|e| format_io_error("隔离损坏文件", path, &e))?;
     if let Ok(entries) = fs::read_dir(parent) {
         for entry in entries.flatten() {
             let candidate = entry.path();
@@ -78,7 +84,6 @@ pub fn quarantine_file(path: &Path, reason: &str) -> Result<Option<PathBuf>, Str
             }
         }
     }
-    fs::rename(path, &quarantine_path).map_err(|e| format_io_error("隔离损坏文件", path, &e))?;
     Ok(Some(quarantine_path))
 }
 
@@ -92,7 +97,22 @@ fn write_string_atomic_internal(
 
     if create_backup && path.exists() {
         let backup_path = build_backup_path(path)?;
-        if let Err(error) = fs::copy(path, &backup_path) {
+        let backup_temp = build_temp_file_path(parent, &backup_path, "bak");
+        let backup_result = fs::read(path).and_then(|bytes| {
+            use std::io::Write;
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&backup_temp)?;
+            let write_res = file.write_all(&bytes).and_then(|()| file.sync_all());
+            drop(file);
+            let rename_res = write_res.and_then(|()| fs::rename(&backup_temp, &backup_path));
+            if rename_res.is_err() {
+                let _ = fs::remove_file(&backup_temp);
+            }
+            rename_res
+        });
+        if let Err(error) = backup_result {
             crate::modules::logger::log_warn(&format!(
                 "写入备份文件失败，继续写入主文件: path={}, backup={}, error={}",
                 path.display(),
@@ -119,6 +139,9 @@ pub fn write_string_atomic(path: &Path, content: &str) -> Result<(), String> {
 pub(crate) fn write_secret_string_atomic(path: &Path, content: &str) -> Result<(), String> {
     use std::io::Write;
     let parent = path.parent().ok_or("无法定位目标目录")?;
+    if !parent.as_os_str().is_empty() {
+        fs::create_dir_all(parent).map_err(|e| format_io_error("创建目录", parent, &e))?;
+    }
     let temp = build_temp_file_path(parent, path, "secret");
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -127,13 +150,14 @@ pub(crate) fn write_secret_string_atomic(path: &Path, content: &str) -> Result<(
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let result = (|| {
-        let mut file = options.open(&temp)?;
-        file.write_all(content.as_bytes())?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&temp, path)
-    })();
+    let mut file = options
+        .open(&temp)
+        .map_err(|error| format_io_error("保存受保护账号备份", path, &error))?;
+    let write_result = file
+        .write_all(content.as_bytes())
+        .and_then(|()| file.sync_all());
+    drop(file);
+    let result = write_result.and_then(|()| fs::rename(&temp, path));
     if result.is_err() {
         let _ = fs::remove_file(&temp);
     }
@@ -175,17 +199,20 @@ pub fn parse_json_with_auto_restore<T: DeserializeOwned>(
         Ok(value) => Ok(value),
         Err(parse_err) => {
             let original_err = parse_err.to_string();
-            if restore_from_backup(path)? {
-                let restored_content = fs::read_to_string(path)
-                    .map_err(|e| format_io_error("回滚后读取文件", path, &e))?;
-                return serde_json::from_str::<T>(&restored_content).map_err(|e| {
-                    format!(
-                        "原始解析失败: {}; 已从 .bak 回滚，但回滚后仍解析失败: {}",
-                        original_err, e
-                    )
-                });
+            let backup_path = build_backup_path(path)?;
+            if !backup_path.exists() {
+                return Err(original_err);
             }
-            Err(original_err)
+            let backup_content = fs::read_to_string(&backup_path)
+                .map_err(|e| format_io_error("读取备份文件", &backup_path, &e))?;
+            let value = serde_json::from_str::<T>(&backup_content).map_err(|e| {
+                format!(
+                    "原始解析失败: {}; 备份文件 .bak 同样解析失败，已放弃回滚: {}",
+                    original_err, e
+                )
+            })?;
+            write_string_atomic_internal(path, &backup_content, false)?;
+            Ok(value)
         }
     }
 }

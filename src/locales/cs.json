@@ -854,7 +854,8 @@
     "openrouter": "OpenRouter",
     "opencode": "OpenCode",
     "usageStats": "Statistiky využití",
-    "deepseek": "DeepSeek"
+    "deepseek": "DeepSeek",
+    "doubao": "Doubao"
   },
   "sponsors": {
     "pageTitle": "Sponzoři",
@@ -1972,6 +1973,7 @@
       "description": "Mění pouze pozadí aplikace. Karty účtů a ovládací prvky si zachovají vzhled.",
       "presets": "Předvolby pozadí",
       "default": "Výchozí",
+      "plain": "Jednobarevné",
       "mist": "Mlha",
       "forest": "Les",
       "dusk": "Soumrak",
@@ -2102,7 +2104,8 @@
     "filter": {
       "all": "Vše ({{count}})",
       "pro": "PRO ({{count}})​",
-      "ultra": "ULTRA ({{count}})​"
+      "ultra": "ULTRA ({{count}})​",
+      "abnormal": "Problémy"
     },
     "filters": {
       "all": "Vše"
@@ -2209,8 +2212,11 @@
     "defaultGroup": "Výchozí skupina",
     "actions": {
       "viewDetails": "Zobrazit detaily",
+      "detailsShort": "Podrobnosti",
+      "moreShort": "Více",
       "viewError": "Zobrazit chybu",
       "switch": "Přepnout účet",
+      "switchShort": "Přepnout",
       "switchTo": "Přepnout na tento účet",
       "delete": "Smazat",
       "deleteSelected": "Smazat vybrané",
@@ -2354,6 +2360,14 @@
     "exportError": "Export selhal: {{error}}",
     "exportModal": {
       "title": "Exportovat JSON"
+    },
+    "exportFormat": {
+      "label": "Formát exportu",
+      "json": "Formát JSON",
+      "rt": "RT tokeny (.txt)",
+      "rtSummary": "Celkem {{count}} RT (jeden na řádek), připraveno ke zkopírování nebo uložení jako .txt.",
+      "rtSummaryWithSkipped": "Extrahováno {{count}} RT (jeden na řádek, .txt); přeskočeno účtů bez Refresh Tokenu: {{skipped}}.",
+      "rtEmpty": "Žádný z vybraných účtů nemá platný Refresh Token (např. účty čekající na autorizaci), proto nelze vytvořit export RT."
     },
     "importJsonFailed": "Import JSON selhal: {{error}}",
     "importJsonHint": "Importujte soubor Qoder JSON exportovaný z tohoto nástroje.",
@@ -10365,6 +10379,117 @@
       "fromFileDesc": "Vyberte exportovanou zálohu DeepSeek JSON nebo soubor s api_key / token",
       "emptyJson": "Vložte prosím obsah JSON",
       "importingJson": "Importování účtů DeepSeek z JSON..."
+    }
+  },
+  "doubao": {
+    "addAccount": "Přidat účet Doubao",
+    "quickLogin": "Přihlásit v novém okně",
+    "quickLoginTooltip": "Vytvořit izolovaný profil a ihned otevřít přihlašovací okno Doubao",
+    "syncAllTooltip": "Synchronizovat stav přihlášení aktivních oken Doubao",
+    "search": "Hledat název účtu Doubao, UID, poznámku nebo štítky...",
+    "flowNotice": {
+      "title": "Nápověda k izolovanému přihlášení více účtů Doubao (kliknutím rozbalíte)",
+      "desc": "Každý účet Doubao má vlastní fyzicky izolovaný profil prohlížeče (oddělené cookies a úložiště), takže můžete mít přihlášeno více účtů současně bez konfliktů.",
+      "entryLabel": "Výchozí adresa:"
+    },
+    "sessions": {
+      "runningCount": "Aktuálně běží {{count}} izolovaných oken Doubao",
+      "closeAll": "Zavřít všechna okna"
+    },
+    "filter": {
+      "label": "Filtrovat stav",
+      "all": "Všechny účty",
+      "loggedIn": "Přihlášeno",
+      "pending": "Čeká na přihlášení",
+      "running": "Okno běží",
+      "allTags": "Všechny štítky"
+    },
+    "sort": {
+      "label": "Řadit",
+      "createdAt": "Podle času vytvoření",
+      "lastLoginAt": "Podle posledního přihlášení"
+    },
+    "status": {
+      "loggedIn": "Přihlášeno",
+      "pending": "Čeká",
+      "expired": "Relace vypršela",
+      "running": "Běží"
+    },
+    "card": {
+      "sessionLabel": "Token relace",
+      "notLoggedIn": "Zatím nepřihlášeno",
+      "cookies": "Uložené cookies",
+      "lastLogin": "Poslední přihlášení"
+    },
+    "table": {
+      "account": "Účet",
+      "status": "Stav",
+      "session": "Token relace",
+      "lastLogin": "Poslední přihlášení"
+    },
+    "actions": {
+      "focusWindow": "Zobrazit okno",
+      "openChat": "Otevřít Doubao",
+      "loginWindow": "Přihlásit Doubao",
+      "syncSession": "Synchronizovat stav",
+      "closeWindow": "Zavřít okno",
+      "editProfile": "Přejmenovat / Poznámka",
+      "resetSession": "Vymazat izolovanou relaci"
+    },
+    "empty": {
+      "title": "Zatím žádné účty Doubao",
+      "filtered": "Žádný účet neodpovídá filtru",
+      "desc": "Vytvořte pro každý účet Doubao samostatné izolované prostředí bez konfliktu cookies, nebo importujte Cookie / SessionID.",
+      "quickLoginBtn": "Otevřít izolované okno Doubao"
+    },
+    "tabs": {
+      "webview": "Izolované okno",
+      "cookie": "Import Cookie / SessionID",
+      "import": "Import JSON"
+    },
+    "add": {
+      "webviewDesc": "Vytvoří izolovaný profil prohlížeče a rovnou otevře Doubao. Po přihlášení v okně se stav automaticky synchronizuje.",
+      "labelField": "Název účtu (volitelné)",
+      "labelPlaceholder": "např. Hlavní / Pracovní",
+      "noteField": "Poznámka (volitelné)",
+      "notePlaceholder": "Poznamenejte účel účtu",
+      "openLoginBtn": "Vytvořit a otevřít okno Doubao",
+      "creatingWindow": "Vytvářím izolovaný účet a otevírám okno..."
+    },
+    "cookie": {
+      "desc": "Vložte Doubao cookies (obsahující sessionid), JSON pole cookies nebo jeden sessionid na řádek.",
+      "inputLabel": "Vstup Cookie / SessionID",
+      "detectedCount": "Rozpoznáno {{count}} údajů",
+      "detectedEmpty": "Čeká se na sessionid...",
+      "placeholder": "Vložte sessionid=xxxx; uid_tt=xxxx (jeden na řádek) nebo JSON cookies",
+      "invalid": "Nebyl rozpoznán platný sessionid ani Doubao Cookie.",
+      "importing": "Importuji {{count}} účtů Doubao...",
+      "success": "Úspěšně importováno {{count}} účtů Doubao",
+      "partial": "Import dokončen: {{success}} úspěšných, {{fail}} neúspěšných",
+      "importBtn": "Importovat účet",
+      "batchImportBtn": "Hromadný import ({{count}})"
+    },
+    "import": {
+      "desc": "Obnovte více účtů Doubao ze zálohy JSON exportované z této aplikace.",
+      "placeholder": "Vložte JSON pole účtů Doubao..."
+    },
+    "edit": {
+      "title": "Upravit účet Doubao",
+      "label": "Název účtu",
+      "nickname": "Přezdívka / Telefon (volitelné)",
+      "note": "Poznámka"
+    },
+    "reset": {
+      "title": "Vymazat izolovanou relaci",
+      "confirm": "Vymazat izolované cookies a mezipaměť pro „{{name}}“? Karta účtu zůstane zachována."
+    },
+    "messages": {
+      "openFailed": "Nepodařilo se otevřít okno Doubao: {{error}}",
+      "windowOpened": "Otevřeno izolované přihlašovací okno pro „{{name}}“.",
+      "syncLoggedIn": "Zjištěno aktivní přihlášení pro „{{name}}“ (cookies šifrovaně uloženy).",
+      "syncPending": "Pro „{{name}}“ zatím nebylo zjištěno přihlášení. Přihlaste se nejprve v otevřeném okně.",
+      "syncedAll": "Synchronizován stav {{count}} aktivních oken Doubao.",
+      "sessionReset": "Izolovaná mezipaměť relace pro „{{name}}“ byla vymazána."
     }
   }
 }

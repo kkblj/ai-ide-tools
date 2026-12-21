@@ -29,6 +29,7 @@ import { useTraeAccountStore } from '../stores/useTraeAccountStore';
 import { useWorkbuddyAccountStore } from '../stores/useWorkbuddyAccountStore';
 import { useMinimaxCodeAccountStore } from '../stores/useMinimaxCodeAccountStore';
 import { useDeepSeekAccountStore } from '../stores/useDeepSeekAccountStore';
+import { useDoubaoAccountStore } from '../stores/useDoubaoAccountStore';
 import { useZedAccountStore } from '../stores/useZedAccountStore';
 import { useSponsorStore } from '../stores/useSponsorStore';
 import { useRemoteConfigStore } from '../stores/useRemoteConfigStore';
@@ -68,6 +69,11 @@ import {
   getDeepSeekPrimaryBalanceAmount,
   type DeepSeekAccount,
 } from '../types/deepseek';
+import {
+  isDoubaoAccountLoggedIn,
+  type DoubaoAccount,
+} from '../types/doubao';
+import { openDoubaoWebview } from '../services/doubaoService';
 import { GitHubCopilotAccount } from '../types/githubCopilot';
 import {
   WindsurfAccount,
@@ -106,6 +112,7 @@ import { ZcodeIcon } from '../components/icons/ZcodeIcon';
 import { WorkbuddyIcon } from '../components/icons/WorkbuddyIcon';
 import { MinimaxCodeIcon } from '../components/icons/MinimaxCodeIcon';
 import { DeepSeekIcon } from '../components/icons/DeepSeekIcon';
+import { DoubaoIcon } from '../components/icons/DoubaoIcon';
 import { isAccountPlatform, PlatformId, PLATFORM_PAGE_MAP } from '../types/platform';
 import { getPlatformLabel, renderPlatformIcon } from '../utils/platformMeta';
 import { useAntigravityRuntimeTarget } from '../hooks/useAntigravityRuntimeTarget';
@@ -128,6 +135,7 @@ import {
   buildWorkbuddyAccountPresentation,
   buildMiniMaxCodeAccountPresentation,
   buildDeepSeekAccountPresentation,
+  buildDoubaoAccountPresentation,
   buildZedAccountPresentation,
   UnifiedAccountPresentation,
   buildWindsurfAccountPresentation,
@@ -294,6 +302,7 @@ interface DashboardCardCollapseState {
   workbuddy_ai: boolean;
   minimaxcode: boolean;
   deepseek: boolean;
+  doubao: boolean;
 }
 
 type DashboardEntryId = PlatformLayoutEntryId | ApiRelayLayoutEntryId;
@@ -315,6 +324,7 @@ export function DashboardPage({
     workbuddy_ai: false,
     minimaxcode: false,
     deepseek: false,
+    doubao: false,
   });
 
   const toggleDashboardCardCollapse = useCallback((platform: keyof DashboardCardCollapseState) => {
@@ -382,6 +392,9 @@ export function DashboardPage({
           break;
         case 'deepseek':
           await useDeepSeekAccountStore.getState().updateAccountTags(accountId, newTags);
+          break;
+        case 'doubao':
+          await useDoubaoAccountStore.getState().updateAccountTags(accountId, newTags);
           break;
         case 'zed':
           await useZedAccountStore.getState().updateAccountTags(accountId, newTags);
@@ -631,6 +644,12 @@ export function DashboardPage({
   } = useDeepSeekAccountStore();
 
   const {
+    accounts: doubaoAccounts,
+    currentAccountId: doubaoCurrentId,
+    fetchAccounts: fetchDoubaoAccounts,
+  } = useDoubaoAccountStore();
+
+  const {
     accounts: zedAccounts,
     currentAccountId: zedCurrentId,
     fetchAccounts: fetchZedAccounts,
@@ -692,6 +711,7 @@ export function DashboardPage({
       fetchWorkbuddyAiAccounts,
       fetchMinimaxCodeAccounts,
       fetchDeepSeekAccounts,
+      fetchDoubaoAccounts,
     ];
 
     void prefetchDashboardAccounts(deferredTasks).then(() => {
@@ -744,7 +764,8 @@ export function DashboardPage({
         workbuddyAccounts.length +
         workbuddyAiAccounts.length +
         minimaxCodeAccounts.length +
-        deepseekAccounts.length + cliAccountCount,
+        deepseekAccounts.length +
+        doubaoAccounts.length + cliAccountCount,
       antigravity: agAccounts.length,
       codex: codexAccounts.length,
       claude: claudeAccounts.length,
@@ -765,8 +786,9 @@ export function DashboardPage({
       workbuddy: workbuddyAccounts.length,
       minimaxcode: minimaxCodeAccounts.length,
       deepseek: deepseekAccounts.length,
+      doubao: doubaoAccounts.length,
     };
-  }, [agAccounts, codexAccounts, claudeAccounts, zedAccounts, githubCopilotAccounts, windsurfAccounts, kiroAccounts, cursorAccounts, grokAccounts, codebuddyAccounts, codebuddyCnAccounts, qoderAccounts, zcodeAccounts, t3codeAccounts, traeAccounts, traeAccountsByPlatform, workbuddyAccounts, workbuddyAiAccounts, minimaxCodeAccounts, deepseekAccounts, cliAccountCount]);
+  }, [agAccounts, codexAccounts, claudeAccounts, zedAccounts, githubCopilotAccounts, windsurfAccounts, kiroAccounts, cursorAccounts, grokAccounts, codebuddyAccounts, codebuddyCnAccounts, qoderAccounts, zcodeAccounts, t3codeAccounts, traeAccounts, traeAccountsByPlatform, workbuddyAccounts, workbuddyAiAccounts, minimaxCodeAccounts, deepseekAccounts, doubaoAccounts, cliAccountCount]);
 
   const dashboardAvailableTags = useMemo(() => {
     const tagSet = new Set<string>();
@@ -789,6 +811,7 @@ export function DashboardPage({
       ...workbuddyAiAccounts,
       ...minimaxCodeAccounts,
       ...deepseekAccounts,
+      ...doubaoAccounts,
     ];
     for (const acc of allAccounts) {
       if (acc.tags) {
@@ -798,7 +821,7 @@ export function DashboardPage({
       }
     }
     return Array.from(tagSet).sort((a, b) => a.localeCompare(b));
-  }, [agAccounts, codexAccounts, claudeAccounts, zedAccounts, githubCopilotAccounts, windsurfAccounts, kiroAccounts, cursorAccounts, grokAccounts, codebuddyAccounts, codebuddyCnAccounts, qoderAccounts, zcodeAccounts, t3codeAccounts, traeAccounts, workbuddyAccounts, workbuddyAiAccounts, minimaxCodeAccounts, deepseekAccounts]);
+  }, [agAccounts, codexAccounts, claudeAccounts, zedAccounts, githubCopilotAccounts, windsurfAccounts, kiroAccounts, cursorAccounts, grokAccounts, codebuddyAccounts, codebuddyCnAccounts, qoderAccounts, zcodeAccounts, t3codeAccounts, traeAccounts, workbuddyAccounts, workbuddyAiAccounts, minimaxCodeAccounts, deepseekAccounts, doubaoAccounts]);
 
 
   // Refresh States
@@ -834,6 +857,7 @@ export function DashboardPage({
   workbuddy_ai: boolean;
     minimaxcode: boolean;
     deepseek: boolean;
+    doubao: boolean;
   }>({
     ag: false,
     codex: false,
@@ -853,6 +877,7 @@ export function DashboardPage({
     workbuddy_ai: false,
     minimaxcode: false,
     deepseek: false,
+    doubao: false,
   });
 
   // Refresh Handlers
@@ -1461,6 +1486,22 @@ export function DashboardPage({
     }
   };
 
+  const handleRefreshDoubao = async (accountId: string) => {
+    if (refreshing.has(accountId)) return;
+    setRefreshing((prev) => new Set(prev).add(accountId));
+    try {
+      await useDoubaoAccountStore.getState().refreshToken(accountId);
+    } catch (error) {
+      console.error('Refresh failed:', error);
+    } finally {
+      setRefreshing((prev) => {
+        const next = new Set(prev);
+        next.delete(accountId);
+        return next;
+      });
+    }
+  };
+
   const handleRefreshCodebuddyCard = async () => {
     if (cardRefreshing.codebuddy) return;
     setCardRefreshing((prev) => ({ ...prev, codebuddy: true }));
@@ -1588,6 +1629,18 @@ export function DashboardPage({
     }
   };
 
+  const handleRefreshDoubaoCard = async () => {
+    if (cardRefreshing.doubao) return;
+    setCardRefreshing((prev) => ({ ...prev, doubao: true }));
+    try {
+      await fetchDoubaoAccounts();
+    } catch (error) {
+      console.error('Card refresh failed:', error);
+    } finally {
+      setCardRefreshing((prev) => ({ ...prev, doubao: false }));
+    }
+  };
+
   const handleSwitchCodebuddy = async (accountId: string) => {
     if (switching.has(accountId)) return;
     setSwitching((prev) => new Set(prev).add(accountId));
@@ -1708,6 +1761,23 @@ export function DashboardPage({
     setSwitching((prev) => new Set(prev).add(accountId));
     try {
       await switchDeepSeekAccount(accountId);
+    } catch (error) {
+      console.error('Switch failed:', error);
+    } finally {
+      setSwitching((prev) => {
+        const next = new Set(prev);
+        next.delete(accountId);
+        return next;
+      });
+    }
+  };
+
+  const handleSwitchDoubao = async (accountId: string) => {
+    if (switching.has(accountId)) return;
+    setSwitching((prev) => new Set(prev).add(accountId));
+    try {
+      await openDoubaoWebview(accountId);
+      await useDoubaoAccountStore.getState().fetchCurrentAccountId();
     } catch (error) {
       console.error('Switch failed:', error);
     } finally {
@@ -1894,6 +1964,11 @@ export function DashboardPage({
   const deepseekCurrent = useMemo(
     () => resolveDashboardCurrentAccount(deepseekAccounts, deepseekCurrentId),
     [deepseekAccounts, deepseekCurrentId],
+  );
+
+  const doubaoCurrent = useMemo(
+    () => resolveDashboardCurrentAccount(doubaoAccounts, doubaoCurrentId),
+    [doubaoAccounts, doubaoCurrentId],
   );
 
   const zedCurrent = useMemo(
@@ -2782,6 +2857,18 @@ export function DashboardPage({
     })[0];
   }, [deepseekAccounts, deepseekCurrent?.id]);
 
+  const doubaoRecommended = useMemo(() => {
+    if (doubaoAccounts.length <= 1) return null;
+    const currentId = doubaoCurrent?.id;
+    const others = doubaoAccounts.filter((a) => a.id !== currentId);
+    if (others.length === 0) return null;
+    return [...others].sort((a, b) => {
+      const loggedDiff = Number(isDoubaoAccountLoggedIn(b)) - Number(isDoubaoAccountLoggedIn(a));
+      if (loggedDiff !== 0) return loggedDiff;
+      return (b.last_used || b.created_at || 0) - (a.last_used || a.created_at || 0);
+    })[0];
+  }, [doubaoAccounts, doubaoCurrent?.id]);
+
   const renderMinimaxCodeAccountContent = (account: MinimaxCodeAccount | null) => {
     if (!account) return <div className="empty-slot">{t('dashboard.noAccount', '无账号')}</div>;
 
@@ -2810,6 +2897,20 @@ export function DashboardPage({
     });
   };
 
+  const renderDoubaoAccountContent = (account: DoubaoAccount | null) => {
+    if (!account) return <div className="empty-slot">{t('dashboard.noAccount', '无账号')}</div>;
+
+    const presentation = buildDoubaoAccountPresentation(account, t);
+    return renderUnifiedAccountCard({
+      presentation,
+      onRefresh: () => handleRefreshDoubao(account.id),
+      onSwitch: () => handleSwitchDoubao(account.id),
+      isRefreshing: refreshing.has(account.id),
+      isSwitching: switching.has(account.id),
+      onEditTags: () => setTagModalState({ accountId: account.id, platform: 'doubao', tags: account.tags || [] }),
+    });
+  };
+
   const platformCounts: Record<PlatformId, number> = {
     antigravity: stats.antigravity,
     antigravity_ide: stats.antigravity,
@@ -2835,6 +2936,7 @@ export function DashboardPage({
     workbuddy_ai: workbuddyAiAccounts.length,
     minimaxcode: stats.minimaxcode,
     deepseek: stats.deepseek,
+    doubao: stats.doubao,
     gemini: cliAccountStates.gemini?.accounts.length ?? 0,
     opencode: cliAccountStates.opencode?.accounts.length ?? 0,
     openclaw: cliAccountStates.openclaw?.accounts.length ?? 0,
@@ -3795,6 +3897,65 @@ export function DashboardPage({
       );
     }
 
+    if (platformId === 'doubao') {
+      const doubaoCollapsed = dashboardCardCollapse.doubao;
+      return (
+        <div
+          className={`main-card windsurf-card main-card-collapsible ${doubaoCollapsed ? 'main-card-collapsed' : ''}`}
+          key={platformId}
+        >
+          <div className="main-card-header">
+            <div className="header-title">
+              <DoubaoIcon size={18} />
+              <h3>{getPlatformLabel(platformId, t)}</h3>
+            </div>
+            <div className="header-action-group">
+              <button
+                className="header-action-btn"
+                onClick={handleRefreshDoubaoCard}
+                disabled={cardRefreshing.doubao}
+                title={t('common.refresh', '刷新')}
+              >
+                <RotateCw size={14} className={cardRefreshing.doubao ? 'loading-spinner' : ''} />
+                <span>{t('common.refresh', '刷新')}</span>
+              </button>
+              {renderHideCardButton(platformId)}
+              <button
+                className="header-action-btn header-collapse-btn"
+                onClick={() => toggleDashboardCardCollapse('doubao')}
+                title={doubaoCollapsed ? t('common.expand', '展开') : t('common.collapse', '收起')}
+                aria-label={doubaoCollapsed ? t('common.expand', '展开') : t('common.collapse', '收起')}
+              >
+                <ChevronDown size={14} className={`collapse-arrow ${doubaoCollapsed ? 'collapsed' : ''}`} />
+              </button>
+            </div>
+          </div>
+
+          <div className="split-content">
+            <div className="split-half current-half">
+              <span className="half-label"><CheckCircle2 size={12} /> {t('dashboard.current', '当前账户')}</span>
+              {renderDoubaoAccountContent(doubaoCurrent)}
+            </div>
+
+            <div className="split-divider"></div>
+
+            <div className="split-half recommend-half">
+              <span className="half-label"><Sparkles size={12} /> {t('dashboard.recommended', '推荐账号')}</span>
+              {doubaoRecommended ? (
+                renderDoubaoAccountContent(doubaoRecommended)
+              ) : (
+                <div className="empty-slot-text">{t('dashboard.noRecommendation', '暂无更好推荐')}</div>
+              )}
+            </div>
+          </div>
+
+          <button className="card-footer-action" onClick={() => onNavigate('doubao')}>
+            {t('dashboard.viewAllAccounts', '查看所有账号')}
+          </button>
+        </div>
+      );
+    }
+
     // Generic fallback for any unknown/future platform
     return (
       <div className="main-card windsurf-card" key={platformId}>
@@ -3850,6 +4011,7 @@ export function DashboardPage({
     ...dashboardAccountCards('workbuddy', workbuddyAccounts, renderWorkbuddyAccountContent),
     ...dashboardAccountCards('minimaxcode', minimaxCodeAccounts, renderMinimaxCodeAccountContent),
     ...dashboardAccountCards('deepseek', deepseekAccounts, renderDeepSeekAccountContent),
+    ...dashboardAccountCards('doubao', doubaoAccounts, renderDoubaoAccountContent),
     ...CLI_PLATFORM_IDS.flatMap((platform) => dashboardAccountCards(platform, cliAccountStates[platform]?.accounts ?? [], (account) => (
       <div className="main-card-body"><strong>{maskAccountText(account.name)}</strong><p>{account.credentialStatus === 'detected' ? '已检测到凭据' : account.credentialStatus === 'client_managed' ? '登录状态由客户端管理' : '待登录 / 待配置'}</p><button className="card-footer-action" onClick={() => navigateToPlatform(platform)}>管理账号</button></div>
     ))),

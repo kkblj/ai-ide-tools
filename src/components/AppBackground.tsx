@@ -19,7 +19,7 @@ export function AppBackground() {
     window.addEventListener('pagehide', savePending);
     return () => { window.removeEventListener('pagehide', savePending); };
   }, [load, flush]);
-  if (record.settings.preset === 'default') return null;
+  if (record.settings.preset === 'plain') return null;
   return <div className="app-background-layer" aria-hidden="true">
     <BackgroundSurface settings={record.settings} imageUrl={imageUrl} />
   </div>;

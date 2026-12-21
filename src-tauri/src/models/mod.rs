@@ -5,6 +5,7 @@ pub mod codex;
 pub mod codex_local_access;
 pub mod cursor;
 pub mod deepseek;
+pub mod doubao;
 pub mod github_copilot;
 pub mod grok;
 pub mod instance;

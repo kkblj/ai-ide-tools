@@ -16,14 +16,16 @@ use crate::models::claude::ClaudeAuthMode;
 use crate::models::zcode::ZcodeAuthMode;
 use crate::modules::codex_local_access::{PelicanChatOutput, PELICAN_DELIVERY_INSTRUCTIONS};
 use crate::modules::workbuddy_model_probe::{
-    self, ProbeAccount, CODEBUDDY_CN_WEB_ENDPOINT, CODEBUDDY_WEB_ENDPOINT,
-    WORKBUDDY_AI_WEB_ENDPOINT, WORKBUDDY_WEB_ENDPOINT,
+    self, ProbeAccount, CODEBUDDY_CHAT_ENDPOINT, CODEBUDDY_CN_CHAT_ENDPOINT,
+    CODEBUDDY_CN_WEB_ENDPOINT, CODEBUDDY_WEB_ENDPOINT, WORKBUDDY_AI_CHAT_ENDPOINT,
+    WORKBUDDY_AI_WEB_ENDPOINT, WORKBUDDY_CHAT_ENDPOINT, WORKBUDDY_USER_AGENT,
+    WORKBUDDY_WEB_ENDPOINT,
 };
 
 const MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 const TOTAL_TIMEOUT: Duration = Duration::from_secs(15 * 60);
-const ACP_TIMEOUT_SECS: u64 = 300;
+const ACP_TIMEOUT_SECS: u64 = 15 * 60;
 const ANTIGRAVITY_STREAM_PATH: &str = "/v1internal:streamGenerateContent?alt=sse";
 const ANTIGRAVITY_SYSTEM_PROMPT: &str = "You are Antigravity, a powerful agentic AI coding assistant designed by the Google Deepmind team working on Advanced Agentic Coding.";
 const DEFAULT_COPILOT_API_BASE: &str = "https://api.individual.githubcopilot.com";
@@ -893,7 +895,7 @@ impl AntigravitySseDecoder {
             json!({
                 "input_tokens": self.input_tokens.unwrap_or(0),
                 "output_tokens": self.output_tokens.unwrap_or(0),
-                "total_tokens": self.total_tokens.unwrap_or_else(|| self.input_tokens.unwrap_or(0) + self.output_tokens.unwrap_or(0)),
+                "total_tokens": self.total_tokens.unwrap_or_else(|| self.input_tokens.unwrap_or(0).saturating_add(self.output_tokens.unwrap_or(0))),
             })
         });
         Ok(PelicanChatOutput {
@@ -1278,27 +1280,128 @@ fn load_acp_account(platform: &str, account_id: &str) -> Result<OwnedAcpAccount,
     }
 }
 
-async fn run_acp_platform_chat(
-    platform: &str,
-    account_id: &str,
+struct BuddyChatAccount {
+    acp: OwnedAcpAccount,
+    refresh_token: Option<String>,
+    expires_at: Option<i64>,
+    chat_base_url: &'static str,
+}
+
+fn buddy_chat_base_url(platform: &str) -> &'static str {
+    match platform {
+        "workbuddy" => WORKBUDDY_CHAT_ENDPOINT,
+        "codebuddy_cn" => CODEBUDDY_CN_CHAT_ENDPOINT,
+        "codebuddy" => CODEBUDDY_CHAT_ENDPOINT,
+        "workbuddy_ai" => WORKBUDDY_AI_CHAT_ENDPOINT,
+        _ => WORKBUDDY_CHAT_ENDPOINT,
+    }
+}
+
+fn load_buddy_chat_account(platform: &str, account_id: &str) -> Result<BuddyChatAccount, String> {
+    let acp = load_acp_account(platform, account_id)?;
+    let (refresh_token, expires_at) = match platform {
+        "workbuddy" => crate::modules::workbuddy_account::load_account(account_id)
+            .map(|a| (a.refresh_token, a.expires_at))
+            .unwrap_or((None, None)),
+        "codebuddy_cn" => crate::modules::codebuddy_cn_account::load_account(account_id)
+            .map(|a| (a.refresh_token, a.expires_at))
+            .unwrap_or((None, None)),
+        "codebuddy" => crate::modules::codebuddy_account::load_account(account_id)
+            .map(|a| (a.refresh_token, a.expires_at))
+            .unwrap_or((None, None)),
+        "workbuddy_ai" => crate::modules::workbuddy_ai_account::load(account_id)
+            .map(|a| (a.refresh_token, a.expires_at))
+            .unwrap_or((None, None)),
+        _ => (None, None),
+    };
+    Ok(BuddyChatAccount {
+        acp,
+        refresh_token,
+        expires_at,
+        chat_base_url: buddy_chat_base_url(platform),
+    })
+}
+
+async fn refresh_buddy_chat_account(platform: &str, account_id: &str) -> Result<BuddyChatAccount, String> {
+    match platform {
+        "workbuddy" => {
+            let _ = crate::modules::workbuddy_account::refresh_account_token(account_id).await?;
+        }
+        "codebuddy_cn" => {
+            let _ = crate::modules::codebuddy_cn_account::refresh_account_token(account_id).await?;
+        }
+        "codebuddy" => {
+            let _ = crate::modules::codebuddy_account::refresh_account_token(account_id).await?;
+        }
+        "workbuddy_ai" => {
+            let _ = crate::commands::workbuddy_ai::refresh_workbuddy_ai_token(
+                account_id.to_string(),
+            )
+            .await?;
+        }
+        _ => return Err("pelican.error.invalidPlatform".into()),
+    }
+    load_buddy_chat_account(platform, account_id)
+}
+
+fn is_buddy_auth_error(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    error.starts_with("HTTP 401")
+        || lower.contains("unauthorized")
+        || lower.contains("token expired")
+        || lower.contains("invalid token")
+}
+
+fn is_buddy_rate_limit_error(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    error.starts_with("HTTP 429")
+        || error.contains("超出频率限制")
+        || error.contains("频率限制")
+        || error.contains("限流")
+        || error.contains("额度")
+        || error.contains("上限")
+        || lower.contains("rate limit")
+        || lower.contains("too many requests")
+        || lower.contains("quota")
+}
+
+fn build_buddy_direct_headers(account: &OwnedAcpAccount) -> Result<HeaderMap, String> {
+    let probe = account.as_probe();
+    let mut headers = workbuddy_model_probe::workbuddy_billing_headers(&probe, "zh")?;
+    headers.insert(USER_AGENT, HeaderValue::from_static(WORKBUDDY_USER_AGENT));
+    if let Ok(v) = HeaderValue::from_str(&uuid::Uuid::new_v4().to_string()) {
+        headers.insert(HeaderName::from_static("x-conversation-id"), v);
+    }
+    if let Ok(v) = HeaderValue::from_str(&uuid::Uuid::new_v4().to_string()) {
+        headers.insert(HeaderName::from_static("x-conversation-request-id"), v);
+    }
+    if let Ok(v) = HeaderValue::from_str(&uuid::Uuid::new_v4().to_string()) {
+        headers.insert(HeaderName::from_static("x-request-id"), v);
+    }
+    headers.insert(
+        HeaderName::from_static("x-requested-with"),
+        HeaderValue::from_static("XMLHttpRequest"),
+    );
+    Ok(headers)
+}
+
+async fn run_buddy_acp_fallback_at(
+    client: &reqwest::Client,
+    acp_web_base_url: &str,
+    account: &OwnedAcpAccount,
     model: &str,
     prompt: &str,
     cancel: watch::Receiver<bool>,
-    on_delta: impl Fn(String) + Send + Sync + 'static,
+    on_delta: &(impl Fn(String) + Send + Sync),
 ) -> Result<PelicanChatOutput, String> {
-    let account = load_acp_account(platform, account_id)?;
-    if account.access_token.trim().is_empty() {
-        return Err("pelican.error.accountUnavailable".into());
-    }
-    let client = workbuddy_model_probe::build_client_with_timeout(ACP_TIMEOUT_SECS)?;
     let full_prompt = format!("{PELICAN_DELIVERY_INSTRUCTIONS}\n\n{prompt}");
     let probe = account.as_probe();
     let conversation_id = with_cancel(
         cancel.clone(),
         Duration::from_secs(30),
         workbuddy_model_probe::create_conversation(
-            &client,
-            account.base_url,
+            client,
+            acp_web_base_url,
             &probe,
             model,
             &full_prompt,
@@ -1310,14 +1413,15 @@ async fn run_acp_platform_chat(
     let outcome = with_cancel(cancel, TOTAL_TIMEOUT, async {
         let (api_url, session_token, session_id) =
             workbuddy_model_probe::fetch_conversation_session(
-                &client,
-                account.base_url,
+                client,
+                acp_web_base_url,
                 &conversation_id,
                 &probe,
             )
-            .await?;
-        let reply = workbuddy_model_probe::read_conversation_reply(
-            &client,
+            .await
+            .map_err(|err| redact_secrets(err, &[&account.access_token]))?;
+        let reply = workbuddy_model_probe::read_conversation_reply_streaming(
+            client,
             &api_url,
             &session_token,
             &session_id,
@@ -1325,17 +1429,19 @@ async fn run_acp_platform_chat(
             &full_prompt,
             probe.enterprise_id,
             ACP_TIMEOUT_SECS,
+            Some(on_delta),
         )
-        .await?;
-        if !reply.is_empty() {
-            on_delta(reply.clone());
+        .await
+        .map_err(|err| redact_secrets(err, &[&account.access_token, &session_token]))?;
+        if reply.text.trim().is_empty() {
+            return Err("PELICAN_STREAM_INCOMPLETE: WorkBuddy ACP returned empty reply".into());
         }
         Ok(PelicanChatOutput {
             uses_official_authorization: false,
-            reply,
-            usage: None,
+            reply: reply.text,
+            usage: reply.usage.as_ref().and_then(normalize_openai_usage),
             response_id: Some(conversation_id.clone()),
-            response_model: Some(model.to_string()),
+            response_model: reply.response_model.or_else(|| Some(model.to_string())),
             quota: None,
         })
     })
@@ -1343,14 +1449,143 @@ async fn run_acp_platform_chat(
 
     // Best-effort cleanup of the temporary benchmark conversation even on cancel/error.
     let _ = workbuddy_model_probe::delete_conversation(
-        &client,
-        account.base_url,
+        client,
+        acp_web_base_url,
         &probe,
         &conversation_id,
     )
     .await;
 
     outcome.map_err(|err| redact_secrets(err, &[&account.access_token]))
+}
+
+async fn run_buddy_chat_at(
+    client: &reqwest::Client,
+    chat_base_url: &str,
+    acp_web_base_url: &str,
+    account: &OwnedAcpAccount,
+    model: &str,
+    prompt: &str,
+    cancel: watch::Receiver<bool>,
+    on_delta: &(impl Fn(String) + Send + Sync),
+) -> Result<PelicanChatOutput, String> {
+    let emitted_any = std::sync::atomic::AtomicBool::new(false);
+    let direct_headers = build_buddy_direct_headers(account)?;
+    let direct_result = with_cancel(
+        cancel.clone(),
+        TOTAL_TIMEOUT,
+        stream_openai_chat_completions(
+            client,
+            chat_base_url,
+            direct_headers,
+            model,
+            prompt,
+            true,
+            &[&account.access_token],
+            &|delta| {
+                if !delta.is_empty() {
+                    emitted_any.store(true, std::sync::atomic::Ordering::Release);
+                }
+                on_delta(delta);
+            },
+        ),
+    )
+    .await;
+
+    match direct_result {
+        Ok(output) => Ok(output),
+        Err(direct_err) => {
+            let safe_direct_err = redact_secrets(direct_err, &[&account.access_token]);
+            if safe_direct_err == "PELICAN_CANCELLED"
+                || *cancel.borrow()
+                || emitted_any.load(std::sync::atomic::Ordering::Acquire)
+                || is_buddy_auth_error(&safe_direct_err)
+                || is_buddy_rate_limit_error(&safe_direct_err)
+            {
+                return Err(safe_direct_err);
+            }
+            crate::modules::logger::log_warn(&format!(
+                "[Pelican][WorkBuddy] direct chat/completions failed before output ({safe_direct_err}); falling back to concurrent ACP"
+            ));
+            run_buddy_acp_fallback_at(
+                client,
+                acp_web_base_url,
+                account,
+                model,
+                prompt,
+                cancel,
+                on_delta,
+            )
+            .await
+            .map_err(|acp_err| format!("{acp_err} (direct: {safe_direct_err})"))
+        }
+    }
+}
+
+async fn run_acp_platform_chat(
+    platform: &str,
+    account_id: &str,
+    model: &str,
+    prompt: &str,
+    cancel: watch::Receiver<bool>,
+    on_delta: impl Fn(String) + Send + Sync + 'static,
+) -> Result<PelicanChatOutput, String> {
+    let mut account = load_buddy_chat_account(platform, account_id)?;
+    let mut refreshed = false;
+    if unix_expired(account.expires_at) && account.refresh_token.is_some() {
+        refreshed = true;
+        if let Ok(next) = refresh_buddy_chat_account(platform, account_id).await {
+            account = next;
+        }
+    }
+    if account.acp.access_token.trim().is_empty() {
+        return Err("pelican.error.accountUnavailable".into());
+    }
+    let client = workbuddy_model_probe::build_client_with_timeout(ACP_TIMEOUT_SECS)?;
+    let emitted_any = std::sync::atomic::AtomicBool::new(false);
+    let tracked_delta = |delta: String| {
+        if !delta.is_empty() {
+            emitted_any.store(true, std::sync::atomic::Ordering::Release);
+        }
+        on_delta(delta);
+    };
+    let first = run_buddy_chat_at(
+        &client,
+        account.chat_base_url,
+        account.acp.base_url,
+        &account.acp,
+        model,
+        prompt,
+        cancel.clone(),
+        &tracked_delta,
+    )
+    .await;
+    match first {
+        Err(err)
+            if !refreshed
+                && !emitted_any.load(std::sync::atomic::Ordering::Acquire)
+                && is_buddy_auth_error(&err)
+                && account.refresh_token.is_some() =>
+        {
+            if let Ok(next) = refresh_buddy_chat_account(platform, account_id).await {
+                if !next.acp.access_token.trim().is_empty() {
+                    return run_buddy_chat_at(
+                        &client,
+                        next.chat_base_url,
+                        next.acp.base_url,
+                        &next.acp,
+                        model,
+                        prompt,
+                        cancel,
+                        &on_delta,
+                    )
+                    .await;
+                }
+            }
+            Err(err)
+        }
+        other => other,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1439,6 +1674,26 @@ async fn read_bounded_body(mut response: reqwest::Response) -> Result<String, St
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
+async fn read_bounded_text(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+    idle_timeout: Duration,
+    secrets: &[&str],
+) -> Result<String, String> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = timeout(idle_timeout, response.chunk())
+        .await
+        .map_err(|_| "PELICAN_TIMEOUT: stage=reading JSON response".to_string())?
+        .map_err(|e| redact_secrets(e.without_url().to_string(), secrets))?
+    {
+        if bytes.len().saturating_add(chunk.len()) > max_bytes {
+            return Err("PELICAN_RESPONSE_TOO_LARGE".into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
 async fn stream_openai_chat_completions(
     client: &reqwest::Client,
     base_url: &str,
@@ -1489,11 +1744,9 @@ async fn stream_openai_chat_completions(
         .and_then(|v| v.to_str().ok())
         .is_some_and(|ct| ct.to_ascii_lowercase().contains("application/json"));
     if is_json {
-        let text = response
-            .text()
-            .await
-            .map_err(|e| redact_secrets(e.without_url().to_string(), secrets))?;
-        return parse_openai_chat_json(&text, model, on_delta);
+        let text = read_bounded_text(response, MAX_RESPONSE_BYTES, IDLE_TIMEOUT, secrets).await?;
+        return parse_openai_chat_json(&text, model, on_delta)
+            .map_err(|err| redact_secrets(err, secrets));
     }
 
     let mut decoder = OpenAiChatSseDecoder::default();
@@ -1503,9 +1756,13 @@ async fn stream_openai_chat_completions(
         .map_err(|_| "PELICAN_TIMEOUT: stage=reading SSE stream".to_string())?
     {
         let chunk = chunk.map_err(|e| redact_secrets(e.without_url().to_string(), secrets))?;
-        decoder.push(&chunk, on_delta)?;
+        decoder
+            .push(&chunk, on_delta)
+            .map_err(|err| redact_secrets(err, secrets))?;
     }
-    decoder.finish(model, on_delta)
+    decoder
+        .finish(model, on_delta)
+        .map_err(|err| redact_secrets(err, secrets))
 }
 
 fn normalize_openai_usage(usage: &Value) -> Option<Value> {
@@ -1515,19 +1772,24 @@ fn normalize_openai_usage(usage: &Value) -> Option<Value> {
     let input = usage
         .get("input_tokens")
         .or_else(|| usage.get("prompt_tokens"))
+        .or_else(|| usage.get("inputTokens"))
         .and_then(Value::as_u64);
     let output = usage
         .get("output_tokens")
         .or_else(|| usage.get("completion_tokens"))
+        .or_else(|| usage.get("outputTokens"))
         .and_then(Value::as_u64);
-    let total = usage.get("total_tokens").and_then(Value::as_u64);
+    let total = usage
+        .get("total_tokens")
+        .or_else(|| usage.get("totalTokens"))
+        .and_then(Value::as_u64);
     if input.is_none() && output.is_none() && total.is_none() {
         return None;
     }
     Some(json!({
         "input_tokens": input.unwrap_or(0),
         "output_tokens": output.unwrap_or(0),
-        "total_tokens": total.unwrap_or_else(|| input.unwrap_or(0) + output.unwrap_or(0)),
+        "total_tokens": total.unwrap_or_else(|| input.unwrap_or(0).saturating_add(output.unwrap_or(0))),
     }))
 }
 
@@ -1538,6 +1800,22 @@ fn parse_openai_chat_json(
 ) -> Result<PelicanChatOutput, String> {
     let value: Value = serde_json::from_str(raw)
         .map_err(|_| "PELICAN_STREAM_INCOMPLETE: invalid JSON chat response".to_string())?;
+    if let Some(err) = value.get("error").filter(|v| !v.is_null()) {
+        return Err(format!("Upstream error: {}", extract_error_message(&err.to_string())));
+    }
+    if value.get("choices").is_none() {
+        if let Some(code) = value
+            .get("code")
+            .and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
+        {
+            if code != 0 && code != 200 {
+                return Err(format!(
+                    "Upstream error (code={code}): {}",
+                    extract_error_message(raw)
+                ));
+            }
+        }
+    }
     let reply = value
         .pointer("/choices/0/message/content")
         .and_then(Value::as_str)
@@ -1601,6 +1879,19 @@ impl OpenAiChatSseDecoder {
         };
         if let Some(err) = event.get("error").filter(|v| !v.is_null()) {
             return Err(format!("Upstream error: {}", extract_error_message(&err.to_string())));
+        }
+        if event.get("choices").is_none() {
+            if let Some(code) = event
+                .get("code")
+                .and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
+            {
+                if code != 0 && code != 200 {
+                    return Err(format!(
+                        "Upstream error (code={code}): {}",
+                        extract_error_message(data)
+                    ));
+                }
+            }
         }
         if self.response_id.is_none() {
             self.response_id = event.get("id").and_then(Value::as_str).map(str::to_owned);
@@ -1692,6 +1983,17 @@ async fn stream_openai_responses(
         ));
     }
 
+    let is_json = response
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| ct.to_ascii_lowercase().contains("application/json"));
+    if is_json {
+        let text = read_bounded_text(response, MAX_RESPONSE_BYTES, IDLE_TIMEOUT, secrets).await?;
+        return parse_openai_responses_json(&text, model, on_delta)
+            .map_err(|err| redact_secrets(err, secrets));
+    }
+
     let mut decoder = OpenAiResponsesSseDecoder::default();
     let mut stream = response.bytes_stream();
     while let Some(chunk) = timeout(IDLE_TIMEOUT, stream.next())
@@ -1699,9 +2001,72 @@ async fn stream_openai_responses(
         .map_err(|_| "PELICAN_TIMEOUT: stage=reading responses SSE stream".to_string())?
     {
         let chunk = chunk.map_err(|e| redact_secrets(e.without_url().to_string(), secrets))?;
-        decoder.push(&chunk, on_delta)?;
+        decoder
+            .push(&chunk, on_delta)
+            .map_err(|err| redact_secrets(err, secrets))?;
     }
-    decoder.finish(model, on_delta)
+    decoder
+        .finish(model, on_delta)
+        .map_err(|err| redact_secrets(err, secrets))
+}
+
+fn extract_responses_output_text(resp: &Value) -> String {
+    resp.get("output")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter(|item| item.get("type").and_then(Value::as_str) == Some("message"))
+                .flat_map(|item| {
+                    item.get("content")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                })
+                .filter_map(|part| part.get("text").and_then(Value::as_str))
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default()
+}
+
+fn parse_openai_responses_json(
+    raw: &str,
+    fallback_model: &str,
+    on_delta: &impl Fn(String),
+) -> Result<PelicanChatOutput, String> {
+    let value: Value = serde_json::from_str(raw)
+        .map_err(|_| "PELICAN_STREAM_INCOMPLETE: invalid JSON responses body".to_string())?;
+    if value.get("error").is_some_and(|v| !v.is_null())
+        || matches!(
+            value.get("status").and_then(Value::as_str),
+            Some("failed" | "incomplete")
+        )
+    {
+        return Err(format!("Upstream error: {}", extract_error_message(raw)));
+    }
+    let reply = value
+        .get("output_text")
+        .and_then(Value::as_str)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| extract_responses_output_text(&value));
+    if reply.trim().is_empty() {
+        return Err("PELICAN_STREAM_INCOMPLETE: empty responses body".into());
+    }
+    on_delta(reply.clone());
+    Ok(PelicanChatOutput {
+        uses_official_authorization: false,
+        reply,
+        usage: value.get("usage").and_then(normalize_openai_usage),
+        response_id: value.get("id").and_then(Value::as_str).map(str::to_owned),
+        response_model: value
+            .get("model")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .or_else(|| Some(fallback_model.to_string())),
+        quota: None,
+    })
 }
 
 #[derive(Default)]
@@ -1775,22 +2140,7 @@ impl OpenAiResponsesSseDecoder {
         let completed_text = self
             .completed
             .as_ref()
-            .and_then(|resp| resp.get("output"))
-            .and_then(Value::as_array)
-            .map(|items| {
-                items
-                    .iter()
-                    .filter(|item| item.get("type").and_then(Value::as_str) == Some("message"))
-                    .flat_map(|item| {
-                        item.get("content")
-                            .and_then(Value::as_array)
-                            .into_iter()
-                            .flatten()
-                    })
-                    .filter_map(|part| part.get("text").and_then(Value::as_str))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            })
+            .map(extract_responses_output_text)
             .unwrap_or_default();
         let reply = if !completed_text.is_empty() {
             if self.reply.is_empty() {
@@ -1883,11 +2233,9 @@ async fn stream_anthropic_messages(
         .and_then(|v| v.to_str().ok())
         .is_some_and(|ct| ct.to_ascii_lowercase().contains("application/json"));
     if is_json {
-        let text = response
-            .text()
-            .await
-            .map_err(|e| redact_secrets(e.without_url().to_string(), secrets))?;
-        return parse_anthropic_json(&text, model, on_delta);
+        let text = read_bounded_text(response, MAX_RESPONSE_BYTES, IDLE_TIMEOUT, secrets).await?;
+        return parse_anthropic_json(&text, model, on_delta)
+            .map_err(|err| redact_secrets(err, secrets));
     }
 
     let mut decoder = AnthropicSseDecoder::default();
@@ -1897,9 +2245,13 @@ async fn stream_anthropic_messages(
         .map_err(|_| "PELICAN_TIMEOUT: stage=reading Anthropic SSE stream".to_string())?
     {
         let chunk = chunk.map_err(|e| redact_secrets(e.without_url().to_string(), secrets))?;
-        decoder.push(&chunk, on_delta)?;
+        decoder
+            .push(&chunk, on_delta)
+            .map_err(|err| redact_secrets(err, secrets))?;
     }
-    decoder.finish(model, on_delta)
+    decoder
+        .finish(model, on_delta)
+        .map_err(|err| redact_secrets(err, secrets))
 }
 
 fn parse_anthropic_json(
@@ -1909,6 +2261,11 @@ fn parse_anthropic_json(
 ) -> Result<PelicanChatOutput, String> {
     let value: Value = serde_json::from_str(raw)
         .map_err(|_| "PELICAN_STREAM_INCOMPLETE: invalid Anthropic JSON".to_string())?;
+    if value.get("type").and_then(Value::as_str) == Some("error")
+        || value.get("error").is_some_and(|v| !v.is_null())
+    {
+        return Err(format!("Anthropic error: {}", extract_error_message(raw)));
+    }
     let reply = value
         .get("content")
         .and_then(Value::as_array)
@@ -2048,7 +2405,7 @@ impl AnthropicSseDecoder {
             json!({
                 "input_tokens": input,
                 "output_tokens": output,
-                "total_tokens": input + output,
+                "total_tokens": input.saturating_add(output),
             })
         });
         Ok(PelicanChatOutput {
@@ -2152,12 +2509,9 @@ async fn kiro_client_version() -> String {
         }
     }
     let fetched = async {
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(6))
-            .build()
-            .ok()?;
-        let body: Value = client
+        let body: Value = MODEL_DISCOVERY_CLIENT
             .get("https://prod.download.desktop.kiro.dev/stable/metadata-win32-x64-user-stable.json")
+            .timeout(Duration::from_millis(2500))
             .send()
             .await
             .ok()?
@@ -2198,7 +2552,7 @@ async fn kiro_load_fresh(account_id: &str) -> Result<crate::models::kiro::KiroAc
 async fn fetch_kiro_models(account_id: &str) -> Result<Vec<PelicanModelOption>, String> {
     let mut account = kiro_load_fresh(account_id).await?;
     let version = kiro_client_version().await;
-    let client = build_http_client()?;
+    let client = &*MODEL_DISCOVERY_CLIENT;
     let mut refreshed = false;
     let body: Value = loop {
         let (region, arn) = kiro_region(&account);
@@ -2213,10 +2567,13 @@ async fn fetch_kiro_models(account_id: &str) -> Result<Vec<PelicanModelOption>, 
                 query.append_pair("profileArn", arn);
             }
         }
-        let response = timeout(Duration::from_secs(20), kiro_auth(client.get(url), &account, &version).send())
-            .await
-            .map_err(|_| "PELICAN_TIMEOUT: stage=Kiro model list".to_string())?
-            .map_err(|e| e.without_url().to_string())?;
+        let response = timeout(
+            Duration::from_secs(7),
+            kiro_auth(client.get(url), &account, &version).send(),
+        )
+        .await
+        .map_err(|_| "PELICAN_TIMEOUT: stage=Kiro model list".to_string())?
+        .map_err(|e| e.without_url().to_string())?;
         let status = response.status();
         if matches!(status.as_u16(), 401 | 403) && !refreshed && account.refresh_token.is_some() {
             refreshed = true;
@@ -2326,7 +2683,12 @@ async fn consume_kiro_stream(
         .map_err(|_| "PELICAN_TIMEOUT: stage=reading Kiro stream".to_string())?
         .map_err(|e| redact_secrets(e.without_url().to_string(), secrets))?
     {
-        decoder.push(&chunk, on_delta)?;
+        decoder
+            .push(&chunk, on_delta)
+            .map_err(|err| redact_secrets(err, secrets))?;
+    }
+    if !decoder.buf.is_empty() {
+        return Err("PELICAN_STREAM_INCOMPLETE: truncated Kiro event frame".into());
     }
     if decoder.reply.trim().is_empty() {
         return Err("PELICAN_STREAM_INCOMPLETE: Kiro stream contained no text".into());
@@ -2361,7 +2723,7 @@ impl KiroEventDecoder {
             }
             let total = u32::from_be_bytes([self.buf[0], self.buf[1], self.buf[2], self.buf[3]]) as usize;
             let hlen = u32::from_be_bytes([self.buf[4], self.buf[5], self.buf[6], self.buf[7]]) as usize;
-            if total < 16 || hlen + 16 > total || total > MAX_RESPONSE_BYTES {
+            if total < 16 || hlen.checked_add(16).map_or(true, |n| n > total) || total > MAX_RESPONSE_BYTES {
                 return Err("PELICAN_STREAM_INCOMPLETE: invalid Kiro event frame".into());
             }
             if self.buf.len() < total {
@@ -2508,6 +2870,103 @@ fn strip_ansi(text: &str) -> String {
     ANSI.replace_all(text, "").to_string()
 }
 
+#[cfg(any(windows, test))]
+const WINDOWS_BATCH_FALLBACK_PS_SCRIPT: &str = concat!(
+    "$ErrorActionPreference = 'Stop'\n",
+    "[Console]::InputEncoding = [System.Text.Encoding]::UTF8\n",
+    "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n",
+    "$p = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($env:PELICAN_LAUNCH_PAYLOAD_B64))\n",
+    "Remove-Item -LiteralPath 'Env:PELICAN_LAUNCH_PAYLOAD_B64' -ErrorAction SilentlyContinue\n",
+    "$spec = [System.IO.File]::ReadAllText($p, [System.Text.Encoding]::UTF8) | ConvertFrom-Json\n",
+    "Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue\n",
+    "Set-Location -LiteralPath $spec.working\n",
+    "$argv = @()\n",
+    "if ($null -ne $spec.args) { $argv = @($spec.args) }\n",
+    "& $spec.binary @argv\n",
+    "if ($null -eq $LASTEXITCODE) { exit 0 } else { exit $LASTEXITCODE }\n",
+);
+
+#[cfg(any(windows, test))]
+fn encode_powershell_utf16le(script: &str) -> String {
+    use base64::Engine;
+    let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+#[cfg(any(windows, test))]
+fn is_windows_batch_script(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"))
+}
+
+#[cfg(any(windows, test))]
+fn resolve_windows_cmd_shim(
+    binary: &std::path::Path,
+) -> Option<(std::path::PathBuf, Vec<std::ffi::OsString>)> {
+    static NPM_SHIM: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r#"(?i)"%_prog%"\s+((?:--[A-Za-z0-9._=-]+\s+)*)"%~?dp0%[\\/]?([^"\r\n*?<>|%]+?\.(?:c|m)?js)"\s+%\*"#,
+        )
+        .unwrap()
+    });
+    let metadata = std::fs::metadata(binary).ok()?;
+    if !metadata.is_file() || metadata.len() > 64 * 1024 {
+        return None;
+    }
+    let parent = binary.parent()?;
+    let canonical_parent = std::fs::canonicalize(parent).ok()?;
+    let content = std::fs::read_to_string(binary).ok()?;
+    let lower = content.to_ascii_lowercase();
+    if !lower.contains("set \"_prog=node\"") && !lower.contains("set \"_prog=%dp0%\\node.exe\"") {
+        return None;
+    }
+    let captures = NPM_SHIM.captures(&content)?;
+    let raw_flags = captures.get(1).map(|m| m.as_str()).unwrap_or("");
+    let rel = captures.get(2)?.as_str();
+    let mut script_path = parent.to_path_buf();
+    let mut has_segment = false;
+    for segment in rel.split(['\\', '/']) {
+        if segment.is_empty() || segment == "." {
+            continue;
+        }
+        if segment == ".." || segment.contains(':') {
+            return None;
+        }
+        script_path.push(segment);
+        has_segment = true;
+    }
+    if !has_segment {
+        return None;
+    }
+    let canonical_script = std::fs::canonicalize(&script_path).ok()?;
+    if !canonical_script.is_file() || !canonical_script.starts_with(&canonical_parent) {
+        return None;
+    }
+    let mut prefix_args: Vec<std::ffi::OsString> = raw_flags
+        .split_ascii_whitespace()
+        .map(std::ffi::OsString::from)
+        .collect();
+    prefix_args.push(script_path.into_os_string());
+    let sibling_node = parent.join("node.exe");
+    let program = if sibling_node.is_file() {
+        sibling_node
+    } else {
+        std::path::PathBuf::from("node")
+    };
+    Some((program, prefix_args))
+}
+
+#[cfg(windows)]
+struct TempFileGuard(std::path::PathBuf);
+
+#[cfg(windows)]
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 async fn run_cli_chat(
     platform: &str,
     account_id: &str,
@@ -2517,67 +2976,99 @@ async fn run_cli_chat(
 ) -> Result<PelicanChatOutput, String> {
     use crate::modules::{cli_accounts as accounts, cli_accounts_native as native};
     let (platform_owned, account_owned) = (platform.to_string(), account_id.to_string());
-    let (binary, profile, env) = tokio::task::spawn_blocking(move || {
+    let (binary, profile, env, opencode_standalone) = tokio::task::spawn_blocking(move || {
         let (record, binary) = accounts::prepare_launch(&platform_owned, &account_owned)
             .map_err(|_| "pelican.error.accountUnavailable".to_string())?;
         let profile = accounts::profile_dir(&record)?;
         for name in ["config", "data", "cache", "state", "workspace"] {
             accounts::private_dir(&profile.join(name))?;
         }
+        let opencode_standalone = if platform_owned == "opencode" {
+            crate::commands::cli_accounts::opencode_uses_service(&binary)?
+        } else {
+            false
+        };
         let env = native::environment(&platform_owned, &profile);
-        Ok::<_, String>((binary, profile, env))
+        Ok::<_, String>((binary, profile, env, opencode_standalone))
     })
     .await
     .map_err(|e| e.to_string())??;
     let full_prompt = format!("{PELICAN_DELIVERY_INSTRUCTIONS}\n\n{prompt}");
-    let args = cli_chat_args(platform, model, &full_prompt);
+    let mut args = cli_chat_args(platform, model, &full_prompt);
+    if opencode_standalone {
+        args.insert(0, "--standalone".to_string());
+    }
     let working = profile.join("workspace");
 
     #[cfg(windows)]
-    let mut command = {
-        use base64::Engine;
-        let quote = |s: &str| format!("'{}'", s.replace('\'', "''"));
-        let mut script = String::from(
-            "$ErrorActionPreference = 'Stop'\n[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n",
-        );
-        for name in native::CLEAR_ENV {
-            script.push_str(&format!("Remove-Item -LiteralPath 'Env:{name}' -ErrorAction SilentlyContinue\n"));
-        }
-        for (name, value) in &env {
-            script.push_str(&format!("$env:{name} = {}\n", quote(value)));
-        }
-        script.push_str(&format!(
-            "Set-Location -LiteralPath {}\n& {} {}\nexit $LASTEXITCODE\n",
-            quote(&working.to_string_lossy()),
-            quote(&binary.to_string_lossy()),
-            args.iter().map(|s| quote(s)).collect::<Vec<_>>().join(" ")
-        ));
-        let encoded = base64::engine::general_purpose::STANDARD.encode(
-            script
-                .encode_utf16()
-                .flat_map(u16::to_le_bytes)
-                .collect::<Vec<_>>(),
-        );
-        if encoded.len() > 30_000 {
-            return Err("pelican.error.invalidRequest".into());
-        }
-        let mut command = tokio::process::Command::new("powershell");
-        command.args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded]);
-        command.creation_flags(0x08000000);
-        command
-    };
+    let (mut command, _payload_guard): (tokio::process::Command, Option<TempFileGuard>) =
+        if is_windows_batch_script(&binary) {
+            if let Some((program, prefix_args)) = resolve_windows_cmd_shim(&binary) {
+                let mut command = tokio::process::Command::new(&program);
+                command
+                    .args(&prefix_args)
+                    .args(&args)
+                    .current_dir(&working);
+                (command, None)
+            } else {
+                use base64::Engine;
+                use std::io::Write;
+                let binary_str = binary
+                    .to_str()
+                    .ok_or_else(|| "pelican.error.invalidRequest".to_string())?;
+                let working_str = working
+                    .to_str()
+                    .ok_or_else(|| "pelican.error.invalidRequest".to_string())?;
+                let payload_path = profile
+                    .join("cache")
+                    .join(format!("pelican-cli-{}.json", uuid::Uuid::new_v4()));
+                let payload_str = payload_path
+                    .to_str()
+                    .ok_or_else(|| "pelican.error.invalidRequest".to_string())?;
+                let payload = serde_json::to_vec(&json!({
+                    "binary": binary_str,
+                    "working": working_str,
+                    "args": args,
+                }))
+                .map_err(|e| format!("序列化 {platform} 启动参数失败: {e}"))?;
+                let mut file = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&payload_path)
+                    .map_err(|e| format!("写入 {platform} 启动参数失败: {e}"))?;
+                let encoded_path =
+                    base64::engine::general_purpose::STANDARD.encode(payload_str.as_bytes());
+                let guard = TempFileGuard(payload_path);
+                file.write_all(&payload)
+                    .map_err(|e| format!("写入 {platform} 启动参数失败: {e}"))?;
+                drop(file);
+                let encoded_script = encode_powershell_utf16le(WINDOWS_BATCH_FALLBACK_PS_SCRIPT);
+                let mut command = tokio::process::Command::new("powershell");
+                command
+                    .args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded_script])
+                    .current_dir(&working)
+                    .env("PELICAN_LAUNCH_PAYLOAD_B64", encoded_path);
+                (command, Some(guard))
+            }
+        } else {
+            let mut command = tokio::process::Command::new(&binary);
+            command.args(&args).current_dir(&working);
+            (command, None)
+        };
     #[cfg(not(windows))]
     let mut command = {
         let mut command = tokio::process::Command::new(&binary);
         command.args(&args).current_dir(&working);
-        for name in native::CLEAR_ENV {
-            command.env_remove(name);
-        }
-        for (key, value) in &env {
-            command.env(key, value);
-        }
         command
     };
+    for name in native::CLEAR_ENV {
+        command.env_remove(name);
+    }
+    for (key, value) in &env {
+        command.env(key, value);
+    }
+    #[cfg(windows)]
+    command.creation_flags(0x08000000);
     command
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
@@ -2706,7 +3197,10 @@ async fn run_zed_chat(
             extract_error_message(&redact_secrets(raw, &secrets))
         ));
     }
-    let token_body: Value = token_response.json().await.map_err(|e| e.to_string())?;
+    let token_body: Value = token_response
+        .json()
+        .await
+        .map_err(|e| redact_secrets(e.without_url().to_string(), &secrets))?;
     let llm_token = token_body
         .get("token")
         .and_then(Value::as_str)
@@ -2768,11 +3262,13 @@ async fn run_zed_chat(
         while let Some(pos) = pending.iter().position(|b| *b == b'\n') {
             let line = String::from_utf8_lossy(&pending[..pos]).trim().to_string();
             pending.drain(..=pos);
-            zed_process_line(&line, &mut reply, &on_delta)?;
+            zed_process_line(&line, &mut reply, &on_delta)
+                .map_err(|err| redact_secrets(err, &secrets))?;
         }
     }
     let tail = String::from_utf8_lossy(&pending).trim().to_string();
-    zed_process_line(&tail, &mut reply, &on_delta)?;
+    zed_process_line(&tail, &mut reply, &on_delta)
+        .map_err(|err| redact_secrets(err, &secrets))?;
     if reply.trim().is_empty() {
         return Err("PELICAN_STREAM_INCOMPLETE: Zed stream contained no text".into());
     }
@@ -2824,68 +3320,660 @@ fn zed_process_line(line: &str, reply: &mut String, on_delta: &impl Fn(String)) 
     Ok(())
 }
 
+const PLATFORM_MODELS_CACHE_TTL: Duration = Duration::from_secs(10 * 60);
+const MODEL_DISCOVERY_BUDGET: Duration = Duration::from_secs(10);
+
+static MODEL_DISCOVERY_CLIENT: std::sync::LazyLock<reqwest::Client> =
+    std::sync::LazyLock::new(|| {
+        reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(8))
+            .pool_idle_timeout(Duration::from_secs(90))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    });
+
+#[derive(Clone)]
+struct CachedPlatformModels {
+    models: Vec<PelicanModelOption>,
+    fetched_at: std::time::Instant,
+}
+
+type ModelCacheMap = std::collections::HashMap<String, CachedPlatformModels>;
+type ModelLockMap =
+    std::collections::HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>;
+
+static PLATFORM_MODELS_CACHE: std::sync::LazyLock<std::sync::Mutex<ModelCacheMap>> =
+    std::sync::LazyLock::new(Default::default);
+
+static PLATFORM_MODELS_LOCKS: std::sync::LazyLock<std::sync::Mutex<ModelLockMap>> =
+    std::sync::LazyLock::new(Default::default);
+
+fn normalize_model_options(options: Vec<PelicanModelOption>) -> Vec<PelicanModelOption> {
+    let mut deduped: Vec<PelicanModelOption> = Vec::with_capacity(options.len());
+    let mut seen_ids = std::collections::HashSet::new();
+    for item in options {
+        let id = item.id.trim().to_string();
+        if id.is_empty() || !seen_ids.insert(id.clone()) {
+            continue;
+        }
+        let label = item.label.trim().to_string();
+        deduped.push(PelicanModelOption {
+            label: if label.is_empty() { id.clone() } else { label },
+            id,
+            recommended: item.recommended,
+        });
+    }
+
+    let mut label_counts: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
+    for item in &deduped {
+        *label_counts
+            .entry(item.label.to_ascii_lowercase())
+            .or_insert(0) += 1;
+    }
+    for item in &mut deduped {
+        let key = item.label.to_ascii_lowercase();
+        if label_counts.get(&key).copied().unwrap_or(0) > 1
+            && key != item.id.to_ascii_lowercase()
+        {
+            item.label = format!("{} ({})", item.label, item.id);
+        }
+    }
+    deduped
+}
+
+fn cache_get_fresh(
+    cache: &std::sync::Mutex<ModelCacheMap>,
+    key: &str,
+    ttl: Duration,
+) -> Option<Vec<PelicanModelOption>> {
+    let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+    guard
+        .get(key)
+        .filter(|entry| entry.fetched_at.elapsed() < ttl)
+        .map(|entry| entry.models.clone())
+}
+
+fn cache_get_any(
+    cache: &std::sync::Mutex<ModelCacheMap>,
+    key: &str,
+) -> Option<Vec<PelicanModelOption>> {
+    let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+    guard.get(key).map(|entry| entry.models.clone())
+}
+
+fn cache_put(
+    cache: &std::sync::Mutex<ModelCacheMap>,
+    key: String,
+    models: Vec<PelicanModelOption>,
+) {
+    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+    guard.insert(
+        key,
+        CachedPlatformModels {
+            models,
+            fetched_at: std::time::Instant::now(),
+        },
+    );
+}
+
+fn lock_for_key(
+    locks: &std::sync::Mutex<ModelLockMap>,
+    key: &str,
+) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+    let mut guard = locks.lock().unwrap_or_else(|e| e.into_inner());
+    guard
+        .entry(key.to_string())
+        .or_insert_with(|| std::sync::Arc::new(tokio::sync::Mutex::new(())))
+        .clone()
+}
+
+async fn cached_or_fetch_models_in<F, Fut, G>(
+    cache: &std::sync::Mutex<ModelCacheMap>,
+    locks: &std::sync::Mutex<ModelLockMap>,
+    cache_key: &str,
+    ttl: Duration,
+    force_refresh: bool,
+    fetcher: F,
+    fallback: G,
+) -> Vec<PelicanModelOption>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Option<(Vec<PelicanModelOption>, bool)>>,
+    G: FnOnce() -> Vec<PelicanModelOption>,
+{
+    if !force_refresh {
+        if let Some(hit) = cache_get_fresh(cache, cache_key, ttl) {
+            return hit;
+        }
+    }
+
+    let key_lock = lock_for_key(locks, cache_key);
+    let _guard = key_lock.lock().await;
+
+    if !force_refresh {
+        if let Some(hit) = cache_get_fresh(cache, cache_key, ttl) {
+            return hit;
+        }
+    }
+
+    if let Some((raw, is_live)) = fetcher().await {
+        let normalized = normalize_model_options(raw);
+        if !normalized.is_empty() {
+            if is_live {
+                cache_put(cache, cache_key.to_string(), normalized.clone());
+                return normalized;
+            }
+            if let Some(stale) = cache_get_any(cache, cache_key) {
+                return stale;
+            }
+            return normalized;
+        }
+    }
+
+    if let Some(stale) = cache_get_any(cache, cache_key) {
+        return stale;
+    }
+
+    normalize_model_options(fallback())
+}
+
+fn token_is_expired(expires_at: Option<i64>, margin_secs: i64) -> bool {
+    let Some(mut exp) = expires_at else {
+        return false;
+    };
+    if exp <= 0 {
+        return false;
+    }
+    if exp > 1_000_000_000_000 {
+        exp /= 1000;
+    }
+    exp <= chrono::Utc::now().timestamp() + margin_secs
+}
+
+struct AcpModelCandidate {
+    account: OwnedAcpAccount,
+    expires_at: Option<i64>,
+    has_refresh_token: bool,
+    last_used: i64,
+}
+
+fn acp_scope(enterprise_id: Option<&str>) -> String {
+    enterprise_id
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .unwrap_or("personal")
+        .to_string()
+}
+
+fn collect_acp_model_candidates(
+    platform: &str,
+    preferred_account_id: Option<&str>,
+) -> (String, Vec<AcpModelCandidate>) {
+    let preferred = preferred_account_id
+        .map(str::trim)
+        .filter(|v| !v.is_empty());
+
+    let mut all: Vec<AcpModelCandidate> = match platform {
+        "workbuddy" => crate::modules::workbuddy_account::list_accounts()
+            .into_iter()
+            .filter(|a| {
+                !a.access_token.trim().is_empty()
+                    || a.refresh_token
+                        .as_deref()
+                        .is_some_and(|v| !v.trim().is_empty())
+            })
+            .map(|a| AcpModelCandidate {
+                account: OwnedAcpAccount {
+                    id: a.id,
+                    access_token: a.access_token,
+                    uid: a.uid,
+                    enterprise_id: a.enterprise_id,
+                    domain: a.domain,
+                    base_url: WORKBUDDY_WEB_ENDPOINT,
+                },
+                expires_at: a.expires_at,
+                has_refresh_token: a
+                    .refresh_token
+                    .as_deref()
+                    .is_some_and(|v| !v.trim().is_empty()),
+                last_used: a.last_used,
+            })
+            .collect(),
+        "codebuddy_cn" => crate::modules::codebuddy_cn_account::list_accounts()
+            .into_iter()
+            .filter(|a| {
+                !a.access_token.trim().is_empty()
+                    || a.refresh_token
+                        .as_deref()
+                        .is_some_and(|v| !v.trim().is_empty())
+            })
+            .map(|a| AcpModelCandidate {
+                account: OwnedAcpAccount {
+                    id: a.id,
+                    access_token: a.access_token,
+                    uid: a.uid,
+                    enterprise_id: a.enterprise_id,
+                    domain: a.domain,
+                    base_url: CODEBUDDY_CN_WEB_ENDPOINT,
+                },
+                expires_at: a.expires_at,
+                has_refresh_token: a
+                    .refresh_token
+                    .as_deref()
+                    .is_some_and(|v| !v.trim().is_empty()),
+                last_used: a.last_used,
+            })
+            .collect(),
+        "codebuddy" => crate::modules::codebuddy_account::list_accounts()
+            .into_iter()
+            .filter(|a| {
+                !a.access_token.trim().is_empty()
+                    || a.refresh_token
+                        .as_deref()
+                        .is_some_and(|v| !v.trim().is_empty())
+            })
+            .map(|a| AcpModelCandidate {
+                account: OwnedAcpAccount {
+                    id: a.id,
+                    access_token: a.access_token,
+                    uid: a.uid,
+                    enterprise_id: a.enterprise_id,
+                    domain: a.domain,
+                    base_url: CODEBUDDY_WEB_ENDPOINT,
+                },
+                expires_at: a.expires_at,
+                has_refresh_token: a
+                    .refresh_token
+                    .as_deref()
+                    .is_some_and(|v| !v.trim().is_empty()),
+                last_used: a.last_used,
+            })
+            .collect(),
+        "workbuddy_ai" => crate::modules::workbuddy_ai_account::list()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|a| {
+                !a.access_token.trim().is_empty()
+                    || a.refresh_token
+                        .as_deref()
+                        .is_some_and(|v| !v.trim().is_empty())
+                    || a.auth_raw.is_some()
+            })
+            .map(|a| AcpModelCandidate {
+                account: OwnedAcpAccount {
+                    id: a.id,
+                    access_token: a.access_token,
+                    uid: a.uid,
+                    enterprise_id: a.enterprise_id,
+                    domain: a.domain,
+                    base_url: WORKBUDDY_AI_WEB_ENDPOINT,
+                },
+                expires_at: a.expires_at,
+                has_refresh_token: a
+                    .refresh_token
+                    .as_deref()
+                    .is_some_and(|v| !v.trim().is_empty())
+                    || a.auth_raw.is_some(),
+                last_used: a.last_used,
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+
+    if all.is_empty() {
+        return ("personal".to_string(), all);
+    }
+
+    let target_scope = preferred
+        .and_then(|id| all.iter().find(|c| c.account.id == id))
+        .map(|c| acp_scope(c.account.enterprise_id.as_deref()))
+        .unwrap_or_else(|| acp_scope(all[0].account.enterprise_id.as_deref()));
+
+    all.retain(|c| acp_scope(c.account.enterprise_id.as_deref()) == target_scope);
+    all.sort_by(|left, right| {
+        let left_fresh =
+            !left.account.access_token.trim().is_empty() && !token_is_expired(left.expires_at, 30);
+        let right_fresh =
+            !right.account.access_token.trim().is_empty() && !token_is_expired(right.expires_at, 30);
+        let left_preferred = preferred.is_some_and(|id| left.account.id == id);
+        let right_preferred = preferred.is_some_and(|id| right.account.id == id);
+
+        right_fresh
+            .cmp(&left_fresh)
+            .then_with(|| right_preferred.cmp(&left_preferred))
+            .then_with(|| right.last_used.cmp(&left.last_used))
+    });
+
+    let mut selected: Vec<AcpModelCandidate> = Vec::with_capacity(3);
+    for candidate in all {
+        if selected.len() < 3 {
+            selected.push(candidate);
+        } else if preferred.is_some_and(|id| candidate.account.id == id)
+            && !selected.iter().any(|c| c.account.id == candidate.account.id)
+        {
+            selected.pop();
+            selected.push(candidate);
+            break;
+        }
+    }
+    (target_scope, selected)
+}
+
+async fn refresh_acp_account_for_models(
+    platform: &str,
+    account_id: &str,
+) -> Option<OwnedAcpAccount> {
+    match platform {
+        "workbuddy" => {
+            let refreshed =
+                crate::modules::workbuddy_account::refresh_account_token(account_id)
+                    .await
+                    .ok()?;
+            Some(OwnedAcpAccount {
+                id: refreshed.id,
+                access_token: refreshed.access_token,
+                uid: refreshed.uid,
+                enterprise_id: refreshed.enterprise_id,
+                domain: refreshed.domain,
+                base_url: WORKBUDDY_WEB_ENDPOINT,
+            })
+        }
+        "codebuddy_cn" => {
+            let refreshed =
+                crate::modules::codebuddy_cn_account::refresh_account_token(account_id)
+                    .await
+                    .ok()?;
+            Some(OwnedAcpAccount {
+                id: refreshed.id,
+                access_token: refreshed.access_token,
+                uid: refreshed.uid,
+                enterprise_id: refreshed.enterprise_id,
+                domain: refreshed.domain,
+                base_url: CODEBUDDY_CN_WEB_ENDPOINT,
+            })
+        }
+        "codebuddy" => {
+            let refreshed =
+                crate::modules::codebuddy_account::refresh_account_token(account_id)
+                    .await
+                    .ok()?;
+            Some(OwnedAcpAccount {
+                id: refreshed.id,
+                access_token: refreshed.access_token,
+                uid: refreshed.uid,
+                enterprise_id: refreshed.enterprise_id,
+                domain: refreshed.domain,
+                base_url: CODEBUDDY_WEB_ENDPOINT,
+            })
+        }
+        "workbuddy_ai" => {
+            let refreshed = crate::commands::workbuddy_ai::refresh_workbuddy_ai_token(
+                account_id.to_string(),
+            )
+            .await
+            .ok()?;
+            Some(OwnedAcpAccount {
+                id: refreshed.id,
+                access_token: refreshed.access_token,
+                uid: refreshed.uid,
+                enterprise_id: refreshed.enterprise_id,
+                domain: refreshed.domain,
+                base_url: WORKBUDDY_AI_WEB_ENDPOINT,
+            })
+        }
+        _ => None,
+    }
+}
+
+fn map_workbuddy_models(
+    models: Vec<workbuddy_model_probe::WorkbuddyCloudModel>,
+) -> Vec<PelicanModelOption> {
+    models
+        .into_iter()
+        .map(|m| PelicanModelOption {
+            label: m
+                .name
+                .filter(|v| !v.trim().is_empty())
+                .unwrap_or_else(|| m.id.clone()),
+            id: m.id,
+            recommended: Some(m.is_default),
+        })
+        .collect()
+}
+
+async fn fetch_acp_platform_models(
+    platform: &str,
+    candidates: Vec<AcpModelCandidate>,
+) -> Option<(Vec<PelicanModelOption>, bool)> {
+    if candidates.is_empty() {
+        return None;
+    }
+    timeout(MODEL_DISCOVERY_BUDGET, async {
+        for candidate in &candidates {
+            if candidate.account.access_token.trim().is_empty() {
+                continue;
+            }
+            let probe = candidate.account.as_probe();
+            if let Ok(models) = workbuddy_model_probe::fetch_cloud_models_for_timeout(
+                candidate.account.base_url,
+                &probe,
+                Duration::from_secs(6),
+            )
+            .await
+            {
+                if !models.is_empty() {
+                    return Some((map_workbuddy_models(models), true));
+                }
+            }
+        }
+
+        if let Some(refreshable) = candidates.iter().find(|c| c.has_refresh_token) {
+            if let Some(refreshed) =
+                refresh_acp_account_for_models(platform, &refreshable.account.id).await
+            {
+                let probe = refreshed.as_probe();
+                if let Ok(models) = workbuddy_model_probe::fetch_cloud_models_for_timeout(
+                    refreshed.base_url,
+                    &probe,
+                    Duration::from_secs(5),
+                )
+                .await
+                {
+                    if !models.is_empty() {
+                        return Some((map_workbuddy_models(models), true));
+                    }
+                }
+            }
+        }
+        None
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+fn collect_kiro_model_candidates(preferred_account_id: Option<&str>) -> (String, Vec<String>) {
+    let preferred = preferred_account_id
+        .map(str::trim)
+        .filter(|v| !v.is_empty());
+    let mut accounts = crate::modules::kiro_account::list_accounts();
+    accounts.retain(|a| !a.access_token.trim().is_empty() || a.refresh_token.is_some());
+    accounts.sort_by(|left, right| {
+        let left_pref = preferred.is_some_and(|id| left.id == id);
+        let right_pref = preferred.is_some_and(|id| right.id == id);
+        let left_fresh = !kiro_token_expired(left);
+        let right_fresh = !kiro_token_expired(right);
+        right_pref
+            .cmp(&left_pref)
+            .then_with(|| right_fresh.cmp(&left_fresh))
+            .then_with(|| right.last_used.cmp(&left.last_used))
+    });
+    let kiro_scope = |a: &crate::models::kiro::KiroAccount| {
+        let (region, arn) = kiro_region(a);
+        format!("{region}:{}", if arn.is_some() { "idc" } else { "std" })
+    };
+    let scope = accounts
+        .first()
+        .map(&kiro_scope)
+        .unwrap_or_else(|| "default".to_string());
+    accounts.retain(|a| kiro_scope(a) == scope);
+    let ids = accounts.into_iter().take(2).map(|a| a.id).collect();
+    (scope, ids)
+}
+
+fn collect_copilot_model_candidates(
+    preferred_account_id: Option<&str>,
+) -> (String, Vec<crate::models::github_copilot::GitHubCopilotAccount>) {
+    let preferred = preferred_account_id
+        .map(str::trim)
+        .filter(|v| !v.is_empty());
+    let mut accounts = crate::modules::github_copilot_account::list_accounts();
+    accounts.retain(|a| {
+        !a.copilot_token.trim().is_empty() || !a.github_access_token.trim().is_empty()
+    });
+    accounts.sort_by(|left, right| {
+        let left_pref = preferred.is_some_and(|id| left.id == id);
+        let right_pref = preferred.is_some_and(|id| right.id == id);
+        right_pref
+            .cmp(&left_pref)
+            .then_with(|| right.last_used.cmp(&left.last_used))
+    });
+    let copilot_scope = |a: &crate::models::github_copilot::GitHubCopilotAccount| {
+        a.copilot_plan
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .unwrap_or(&a.id)
+            .to_string()
+    };
+    let scope = accounts
+        .first()
+        .map(&copilot_scope)
+        .unwrap_or_else(|| "default".to_string());
+    accounts.retain(|a| copilot_scope(a) == scope);
+    accounts.truncate(2);
+    (scope, accounts)
+}
+
 pub async fn list_platform_models(
     platform: &str,
     account_id: Option<&str>,
 ) -> Result<Vec<PelicanModelOption>, String> {
+    list_platform_models_with_options(platform, account_id, false).await
+}
+
+pub async fn list_platform_models_with_options(
+    platform: &str,
+    account_id: Option<&str>,
+    force_refresh: bool,
+) -> Result<Vec<PelicanModelOption>, String> {
     let platform = normalize_platform(Some(platform))?;
     match platform.as_str() {
         "antigravity" => {
-            if let Ok(models) = crate::modules::wakeup::fetch_available_models().await {
-                if !models.is_empty() {
-                    return Ok(models
+            let preferred = account_id.map(str::to_string);
+            Ok(cached_or_fetch_models_in(
+                &PLATFORM_MODELS_CACHE,
+                &PLATFORM_MODELS_LOCKS,
+                "antigravity:global",
+                PLATFORM_MODELS_CACHE_TTL,
+                force_refresh,
+                move || async move {
+                    let (models, is_live) = crate::modules::wakeup::fetch_available_models_fast(
+                        preferred.as_deref(),
+                        2,
+                        Duration::from_secs(6),
+                    )
+                    .await
+                    .ok()?;
+                    let mapped = models
                         .into_iter()
                         .map(|m| PelicanModelOption {
                             id: m.id,
                             label: m.display_name,
                             recommended: m.recommended,
                         })
-                        .collect());
-                }
-            }
-            Ok(default_models_for("antigravity"))
+                        .collect();
+                    Some((mapped, is_live))
+                },
+                || default_models_for("antigravity"),
+            )
+            .await)
         }
         "workbuddy" | "codebuddy_cn" | "codebuddy" | "workbuddy_ai" => {
-            if let Some(id) = account_id.filter(|v| !v.trim().is_empty()) {
-                if let Ok(acc) = load_acp_account(&platform, id) {
-                    let probe = acc.as_probe();
-                    if let Ok(models) =
-                        workbuddy_model_probe::fetch_cloud_models_for(acc.base_url, &probe).await
-                    {
-                        if !models.is_empty() {
-                            return Ok(models
-                                .into_iter()
-                                .map(|m| PelicanModelOption {
-                                    label: m.name.unwrap_or_else(|| m.id.clone()),
-                                    id: m.id,
-                                    recommended: Some(m.is_default),
-                                })
-                                .collect());
-                        }
-                    }
-                }
-            }
-            Ok(default_models_for(&platform))
+            let (scope, candidates) = collect_acp_model_candidates(&platform, account_id);
+            let cache_key = format!("{platform}:{scope}");
+            let platform_owned = platform.clone();
+            Ok(cached_or_fetch_models_in(
+                &PLATFORM_MODELS_CACHE,
+                &PLATFORM_MODELS_LOCKS,
+                &cache_key,
+                PLATFORM_MODELS_CACHE_TTL,
+                force_refresh,
+                move || async move {
+                    fetch_acp_platform_models(&platform_owned, candidates).await
+                },
+                || default_models_for(&platform),
+            )
+            .await)
         }
         "kiro" => {
-            if let Some(id) = account_id.filter(|v| !v.trim().is_empty()) {
-                if let Ok(models) = fetch_kiro_models(id).await {
-                    if !models.is_empty() {
-                        return Ok(models);
-                    }
-                }
-            }
-            Ok(default_models_for("kiro"))
+            let (scope, candidate_ids) = collect_kiro_model_candidates(account_id);
+            let cache_key = format!("kiro:{scope}");
+            Ok(cached_or_fetch_models_in(
+                &PLATFORM_MODELS_CACHE,
+                &PLATFORM_MODELS_LOCKS,
+                &cache_key,
+                PLATFORM_MODELS_CACHE_TTL,
+                force_refresh,
+                move || async move {
+                    timeout(MODEL_DISCOVERY_BUDGET, async {
+                        for id in candidate_ids {
+                            if let Ok(models) = fetch_kiro_models(&id).await {
+                                if !models.is_empty() {
+                                    return Some((models, true));
+                                }
+                            }
+                        }
+                        None
+                    })
+                    .await
+                    .ok()
+                    .flatten()
+                },
+                || default_models_for("kiro"),
+            )
+            .await)
         }
         "github_copilot" => {
-            if let Some(id) = account_id.filter(|v| !v.trim().is_empty()) {
-                if let Ok(models) = fetch_github_copilot_models(id).await {
-                    if !models.is_empty() {
-                        return Ok(models);
-                    }
-                }
-            }
-            Ok(default_models_for("github_copilot"))
+            let (scope, candidates) = collect_copilot_model_candidates(account_id);
+            let cache_key = format!("github_copilot:{scope}");
+            Ok(cached_or_fetch_models_in(
+                &PLATFORM_MODELS_CACHE,
+                &PLATFORM_MODELS_LOCKS,
+                &cache_key,
+                PLATFORM_MODELS_CACHE_TTL,
+                force_refresh,
+                move || async move {
+                    timeout(MODEL_DISCOVERY_BUDGET, async {
+                        for acc in candidates {
+                            if let Ok(models) = fetch_github_copilot_models_for_account(&acc).await
+                            {
+                                if !models.is_empty() {
+                                    return Some((models, true));
+                                }
+                            }
+                        }
+                        None
+                    })
+                    .await
+                    .ok()
+                    .flatten()
+                },
+                || default_models_for("github_copilot"),
+            )
+            .await)
         }
         "claude" => {
             let mut models = Vec::new();
@@ -2897,7 +3985,9 @@ pub async fn list_platform_models(
                     {
                         for item in list {
                             let trimmed = item.trim();
-                            if !trimmed.is_empty() && !models.iter().any(|m: &PelicanModelOption| m.id == trimmed) {
+                            if !trimmed.is_empty()
+                                && !models.iter().any(|m: &PelicanModelOption| m.id == trimmed)
+                            {
                                 models.push(PelicanModelOption {
                                     id: trimmed.to_string(),
                                     label: trimmed.to_string(),
@@ -2911,13 +4001,18 @@ pub async fn list_platform_models(
             if models.is_empty() {
                 models = default_models_for("claude");
             }
-            Ok(models)
+            Ok(normalize_model_options(models))
         }
         "grok" => {
             let mut models = default_models_for("grok");
             if let Some(id) = account_id.filter(|v| !v.trim().is_empty()) {
                 if let Some(acc) = crate::modules::grok_account::load_account(id) {
-                    if let Some(api_model) = acc.api_model.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+                    if let Some(api_model) = acc
+                        .api_model
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|v| !v.is_empty())
+                    {
                         if !models.iter().any(|m| m.id == api_model) {
                             models.insert(
                                 0,
@@ -2931,46 +4026,31 @@ pub async fn list_platform_models(
                     }
                 }
             }
-            Ok(models)
+            Ok(normalize_model_options(models))
         }
-        other => Ok(default_models_for(other)),
+        other => Ok(normalize_model_options(default_models_for(other))),
     }
 }
 
-async fn fetch_github_copilot_models(account_id: &str) -> Result<Vec<PelicanModelOption>, String> {
-    let account = crate::modules::github_copilot_account::load_account(account_id)
-        .ok_or_else(|| "pelican.error.accountUnavailable".to_string())?;
-    let (token, base) = if !account.github_access_token.trim().is_empty() {
-        let bundle =
-            crate::modules::github_copilot_oauth::refresh_copilot_token(&account.github_access_token)
-                .await?;
-        (
-            bundle.token,
-            bundle
-                .api_endpoint
-                .filter(|v| !v.trim().is_empty())
-                .unwrap_or_else(|| DEFAULT_COPILOT_API_BASE.to_string()),
-        )
-    } else {
-        (
-            account.copilot_token,
-            DEFAULT_COPILOT_API_BASE.to_string(),
-        )
-    };
-    let client = crate::utils::http::create_client(15);
-    let resp = client
-        .get(join_endpoint(&base, "/models"))
-        .bearer_auth(&token)
+async fn request_copilot_models(
+    base: &str,
+    token: &str,
+) -> Result<Vec<PelicanModelOption>, (Option<u16>, String)> {
+    let resp = MODEL_DISCOVERY_CLIENT
+        .get(join_endpoint(base, "/models"))
+        .timeout(Duration::from_secs(6))
+        .bearer_auth(token)
         .header("Editor-Version", "vscode/1.99.0")
         .header("Editor-Plugin-Version", "copilot-chat/0.26.0")
         .header("Copilot-Integration-Id", "vscode-chat")
         .send()
         .await
-        .map_err(|e| e.without_url().to_string())?;
+        .map_err(|e| (None, e.without_url().to_string()))?;
     if !resp.status().is_success() {
-        return Err(format!("HTTP {}", resp.status().as_u16()));
+        let code = resp.status().as_u16();
+        return Err((Some(code), format!("HTTP {code}")));
     }
-    let body: Value = resp.json().await.map_err(|e| e.to_string())?;
+    let body: Value = resp.json().await.map_err(|e| (None, e.to_string()))?;
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::new();
     if let Some(items) = body.get("data").and_then(Value::as_array) {
@@ -3003,6 +4083,35 @@ async fn fetch_github_copilot_models(account_id: &str) -> Result<Vec<PelicanMode
         }
     }
     Ok(out)
+}
+
+async fn fetch_github_copilot_models_for_account(
+    account: &crate::models::github_copilot::GitHubCopilotAccount,
+) -> Result<Vec<PelicanModelOption>, String> {
+    if !account.copilot_token.trim().is_empty() && !token_is_expired(account.copilot_expires_at, 60)
+    {
+        match request_copilot_models(DEFAULT_COPILOT_API_BASE, account.copilot_token.trim()).await {
+            Ok(models) if !models.is_empty() => return Ok(models),
+            Err((Some(401 | 403), _)) => {}
+            Err((_, err)) if account.github_access_token.trim().is_empty() => return Err(err),
+            _ => {}
+        }
+    }
+
+    if account.github_access_token.trim().is_empty() {
+        return Err("pelican.error.accountUnavailable".to_string());
+    }
+
+    let bundle =
+        crate::modules::github_copilot_oauth::refresh_copilot_token(&account.github_access_token)
+            .await?;
+    let base = bundle
+        .api_endpoint
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_COPILOT_API_BASE.to_string());
+    request_copilot_models(&base, &bundle.token)
+        .await
+        .map_err(|(_, err)| err)
 }
 
 fn default_models_for(platform: &str) -> Vec<PelicanModelOption> {
@@ -3068,6 +4177,7 @@ fn default_models_for(platform: &str) -> Vec<PelicanModelOption> {
             ("gemini-2.5-pro", "Gemini 2.5 Pro"),
         ],
         "workbuddy" | "codebuddy_cn" | "codebuddy" | "workbuddy_ai" => &[
+            ("auto", "Auto"),
             ("claude-sonnet-4-5", "Claude Sonnet 4.5"),
             ("deepseek-v3.2", "DeepSeek V3.2"),
             ("gpt-5", "GPT-5"),
@@ -3254,5 +4364,473 @@ mod tests {
         let msg = redact_secrets("failed with Bearer sk-secret-9999".into(), &["sk-secret-9999"]);
         assert!(!msg.contains("sk-secret-9999"));
         assert!(msg.contains("[redacted]"));
+    }
+
+    #[test]
+    fn normalizes_and_disambiguates_duplicate_model_labels() {
+        let normalized = normalize_model_options(vec![
+            PelicanModelOption {
+                id: "auto".into(),
+                label: "Auto".into(),
+                recommended: Some(true),
+            },
+            PelicanModelOption {
+                id: "hy4-flash".into(),
+                label: "Hy4 flash".into(),
+                recommended: Some(false),
+            },
+            PelicanModelOption {
+                id: "hy4-flash-free".into(),
+                label: "Hy4 flash".into(),
+                recommended: Some(false),
+            },
+            PelicanModelOption {
+                id: "hy4-flash".into(),
+                label: "Duplicate ID ignored".into(),
+                recommended: None,
+            },
+            PelicanModelOption {
+                id: "   ".into(),
+                label: "Empty ID ignored".into(),
+                recommended: None,
+            },
+        ]);
+        assert_eq!(normalized.len(), 3);
+        assert_eq!(normalized[0].label, "Auto");
+        assert_eq!(normalized[1].label, "Hy4 flash (hy4-flash)");
+        assert_eq!(normalized[2].label, "Hy4 flash (hy4-flash-free)");
+    }
+
+    #[tokio::test]
+    async fn caches_live_models_coalesces_requests_and_keeps_stale_on_failure() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let cache = std::sync::Mutex::new(ModelCacheMap::new());
+        let locks = std::sync::Mutex::new(ModelLockMap::new());
+        let calls = std::sync::Arc::new(AtomicUsize::new(0));
+
+        // 1. Cold miss -> invokes fetcher and caches live result
+        let calls1 = calls.clone();
+        let first = cached_or_fetch_models_in(
+            &cache,
+            &locks,
+            "workbuddy:personal",
+            Duration::from_secs(60),
+            false,
+            move || async move {
+                calls1.fetch_add(1, Ordering::SeqCst);
+                Some((
+                    vec![PelicanModelOption {
+                        id: "auto".into(),
+                        label: "Auto".into(),
+                        recommended: Some(true),
+                    }],
+                    true,
+                ))
+            },
+            || default_models_for("workbuddy"),
+        )
+        .await;
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].id, "auto");
+
+        // 2. Warm hit -> returns immediately without invoking fetcher
+        let calls2 = calls.clone();
+        let second = cached_or_fetch_models_in(
+            &cache,
+            &locks,
+            "workbuddy:personal",
+            Duration::from_secs(60),
+            false,
+            move || async move {
+                calls2.fetch_add(1, Ordering::SeqCst);
+                None
+            },
+            || default_models_for("workbuddy"),
+        )
+        .await;
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(second[0].id, "auto");
+
+        // 3. Force refresh fails -> falls back to stale live cache, NOT tiny static fallback
+        let calls3 = calls.clone();
+        let third = cached_or_fetch_models_in(
+            &cache,
+            &locks,
+            "workbuddy:personal",
+            Duration::from_secs(60),
+            true,
+            move || async move {
+                calls3.fetch_add(1, Ordering::SeqCst);
+                None
+            },
+            || default_models_for("workbuddy"),
+        )
+        .await;
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert_eq!(third.len(), 1);
+        assert_eq!(third[0].id, "auto");
+
+        // 4. Cold miss failure does NOT poison cache -> subsequent call retries live fetcher
+        let calls4 = calls.clone();
+        let fallback_only = cached_or_fetch_models_in(
+            &cache,
+            &locks,
+            "workbuddy:empty",
+            Duration::from_secs(60),
+            false,
+            move || async move {
+                calls4.fetch_add(1, Ordering::SeqCst);
+                None
+            },
+            || default_models_for("workbuddy"),
+        )
+        .await;
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        assert_eq!(fallback_only[0].id, "auto");
+
+        let calls5 = calls.clone();
+        let recovered = cached_or_fetch_models_in(
+            &cache,
+            &locks,
+            "workbuddy:empty",
+            Duration::from_secs(60),
+            false,
+            move || async move {
+                calls5.fetch_add(1, Ordering::SeqCst);
+                Some((
+                    vec![PelicanModelOption {
+                        id: "hy4".into(),
+                        label: "Hy4".into(),
+                        recommended: Some(true),
+                    }],
+                    true,
+                ))
+            },
+            || default_models_for("workbuddy"),
+        )
+        .await;
+        assert_eq!(calls.load(Ordering::SeqCst), 4);
+        assert_eq!(recovered[0].id, "hy4");
+    }
+
+    #[test]
+    fn parse_openai_chat_json_surfaces_nonzero_business_code_errors() {
+        let err = parse_openai_chat_json(
+            r#"{"code":10085,"msg":"missing client header"}"#,
+            "hy4std",
+            &|_| {},
+        )
+        .err()
+        .expect("nonzero code must error");
+        assert!(err.contains("10085"), "{err}");
+        assert!(err.contains("missing client header"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn buddy_chat_prefers_direct_v2_chat_completions_with_heartbeats_and_usage() {
+        use axum::{http::header::CONTENT_TYPE, response::IntoResponse, routing::post, Router};
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+
+        let acp_hits = Arc::new(AtomicUsize::new(0));
+        let acp_hits_route = Arc::clone(&acp_hits);
+        let app = Router::new()
+            .route(
+                "/v2/chat/completions",
+                post(|| async {
+                    let body = concat!(
+                        ": heartbeat\n",
+                        "data: {\"id\":\"cmb-1\",\"model\":\"hy4\",\"choices\":[{\"delta\":{\"reasoning_content\":\"thinking...\",\"content\":\"\"}}]}\n\n",
+                        "data: {\"id\":\"cmb-1\",\"model\":\"hy4\",\"choices\":[{\"delta\":{\"content\":\"<!DOCTYPE html>\"}}]}\n\n",
+                        "data: {\"id\":\"cmb-1\",\"model\":\"hy4\",\"choices\":[{\"delta\":{\"content\":\"<html><body>ok</body></html>\"}}],\"usage\":{\"prompt_tokens\":68,\"completion_tokens\":479,\"total_tokens\":547}}\n\n",
+                        "data: [DONE]\n\n"
+                    );
+                    ([(CONTENT_TYPE, "text/event-stream")], body).into_response()
+                }),
+            )
+            .route(
+                "/console/as/conversations/",
+                post(move || {
+                    let hits = Arc::clone(&acp_hits_route);
+                    async move {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        axum::http::StatusCode::INTERNAL_SERVER_ERROR
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let account = OwnedAcpAccount {
+            id: "wb-test".into(),
+            access_token: "synthetic-wb-token".into(),
+            uid: Some("uid-1".into()),
+            enterprise_id: None,
+            domain: Some("www.workbuddy.cn".into()),
+            base_url: WORKBUDDY_WEB_ENDPOINT,
+        };
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let (_tx, cancel) = watch::channel(false);
+        let streamed = std::sync::Mutex::new(String::new());
+        let out = run_buddy_chat_at(
+            &client,
+            &format!("{base}/v2"),
+            &base,
+            &account,
+            "hy4std",
+            "Create HTML",
+            cancel,
+            &|d| streamed.lock().unwrap().push_str(&d),
+        )
+        .await
+        .expect("direct chat should succeed");
+        server.abort();
+
+        assert_eq!(acp_hits.load(Ordering::SeqCst), 0);
+        assert_eq!(out.reply, "<!DOCTYPE html><html><body>ok</body></html>");
+        assert_eq!(streamed.into_inner().unwrap(), out.reply);
+        assert_eq!(out.response_model.as_deref(), Some("hy4"));
+        assert_eq!(out.usage.unwrap()["total_tokens"], 547);
+    }
+
+    #[tokio::test]
+    async fn buddy_chat_falls_back_to_acp_on_direct_404_and_cleans_up() {
+        use axum::{
+            body::Body,
+            http::{header::CONTENT_TYPE, HeaderMap, StatusCode},
+            response::IntoResponse,
+            routing::{get, post},
+            Json, Router,
+        };
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc, Mutex,
+        };
+
+        let deleted = Arc::new(AtomicUsize::new(0));
+        let deleted_route = Arc::clone(&deleted);
+        let (get_tx, get_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let get_rx = Arc::new(Mutex::new(Some(get_rx)));
+        let get_tx_post = get_tx.clone();
+
+        let app = Router::new()
+            .route(
+                "/v2/chat/completions",
+                post(|| async { (StatusCode::NOT_FOUND, "not found") }),
+            )
+            .route(
+                "/console/as/conversations/",
+                post(|| async { Json(json!({"code":0,"data":{"id":"conv-fb"}})) }),
+            )
+            .route(
+                "/console/as/conversations/conv-fb/session",
+                get(|headers: HeaderMap| async move {
+                    Json(json!({"data":{"link":format!("http://{}/acp", headers["host"].to_str().unwrap()),"token":"stok","sessionId":"conv-fb"}}))
+                }),
+            )
+            .route(
+                "/console/as/conversations/conv-fb/delete",
+                post(move || {
+                    let deleted = Arc::clone(&deleted_route);
+                    async move {
+                        deleted.fetch_add(1, Ordering::SeqCst);
+                        StatusCode::NO_CONTENT
+                    }
+                }),
+            )
+            .route(
+                "/acp",
+                get(move || {
+                    let rx = get_rx.lock().unwrap().take().unwrap();
+                    async move {
+                        let stream = futures_util::stream::unfold(rx, |mut rx| async {
+                            let msg = rx.recv().await?;
+                            Some((Ok::<_, std::io::Error>(msg), rx))
+                        });
+                        ([(CONTENT_TYPE, "text/event-stream")], Body::from_stream(stream))
+                            .into_response()
+                    }
+                })
+                .post(move |Json(body): Json<Value>| {
+                    let tx = get_tx_post.clone();
+                    async move {
+                        if body["method"] == "session/prompt" {
+                            let _ = tx.send("data: {\"params\":{\"sessionId\":\"conv-fb\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"<svg/>\"}}}}\n\n".into());
+                            let _ = tx.send("data: {\"jsonrpc\":\"2.0\",\"id\":4,\"result\":{\"stopReason\":\"end_turn\",\"usage\":{\"model\":\"hy4\",\"outputTokens\":9}}}\n\n".into());
+                        }
+                        StatusCode::OK
+                    }
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let account = OwnedAcpAccount {
+            id: "wb-fb".into(),
+            access_token: "synthetic-wb-token".into(),
+            uid: Some("uid-1".into()),
+            enterprise_id: None,
+            domain: None,
+            base_url: WORKBUDDY_WEB_ENDPOINT,
+        };
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let (_tx, cancel) = watch::channel(false);
+        let out = run_buddy_chat_at(
+            &client,
+            &format!("{base}/v2"),
+            &base,
+            &account,
+            "hy4std",
+            "Create SVG",
+            cancel,
+            &|_| {},
+        )
+        .await
+        .expect("fallback ACP should succeed");
+        server.abort();
+
+        assert_eq!(out.reply, "<svg/>");
+        assert_eq!(out.response_model.as_deref(), Some("hy4"));
+        assert_eq!(out.usage.unwrap()["output_tokens"], 9);
+        assert_eq!(deleted.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn buddy_chat_does_not_fallback_on_rate_limit_429() {
+        use axum::{http::StatusCode, routing::post, Router};
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+
+        let acp_hits = Arc::new(AtomicUsize::new(0));
+        let acp_hits_route = Arc::clone(&acp_hits);
+        let app = Router::new()
+            .route(
+                "/v2/chat/completions",
+                post(|| async { (StatusCode::TOO_MANY_REQUESTS, r#"{"message":"超出频率限制"}"#) }),
+            )
+            .route(
+                "/console/as/conversations/",
+                post(move || {
+                    let hits = Arc::clone(&acp_hits_route);
+                    async move {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        StatusCode::OK
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let account = OwnedAcpAccount {
+            id: "wb-429".into(),
+            access_token: "synthetic-wb-token".into(),
+            uid: None,
+            enterprise_id: None,
+            domain: None,
+            base_url: WORKBUDDY_WEB_ENDPOINT,
+        };
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let (_tx, cancel) = watch::channel(false);
+        let err = run_buddy_chat_at(
+            &client,
+            &format!("{base}/v2"),
+            &base,
+            &account,
+            "hy4std",
+            "Create SVG",
+            cancel,
+            &|_| {},
+        )
+        .await
+        .err()
+        .expect("429 should fail immediately");
+        server.abort();
+
+        assert_eq!(acp_hits.load(Ordering::SeqCst), 0);
+        assert!(err.contains("429"), "{err}");
+    }
+
+    #[test]
+    fn resolve_windows_cmd_shim_unwraps_npm_shim_and_rejects_traversal() {
+        let dir = std::env::temp_dir().join(format!("pelican-shim-test-{}", uuid::Uuid::new_v4()));
+        let script_dir = dir.join("node_modules").join("@demo").join("cli");
+        std::fs::create_dir_all(&script_dir).unwrap();
+        let script = script_dir.join("index.js");
+        std::fs::write(&script, "console.log('ok');\n").unwrap();
+        let shim = dir.join("demo.cmd");
+        std::fs::write(
+            &shim,
+            "IF EXIST \"%dp0%\\node.exe\" (\r\n  SET \"_prog=%dp0%\\node.exe\"\r\n) ELSE (\r\n  SET \"_prog=node\"\r\n)\r\n\"%_prog%\" --no-warnings \"%dp0%\\node_modules\\@demo\\cli\\index.js\" %*\r\n",
+        )
+        .unwrap();
+        let (program, prefix) = resolve_windows_cmd_shim(&shim).expect("npm shim should resolve");
+        assert_eq!(program, std::path::PathBuf::from("node"));
+        assert_eq!(
+            prefix,
+            vec![
+                std::ffi::OsString::from("--no-warnings"),
+                script.into_os_string(),
+            ]
+        );
+
+        let sibling_node = dir.join("node.exe");
+        std::fs::write(&sibling_node, b"").unwrap();
+        let (program_with_node, _) =
+            resolve_windows_cmd_shim(&shim).expect("shim should prefer sibling node.exe");
+        assert_eq!(program_with_node, sibling_node);
+
+        let outside = dir
+            .parent()
+            .unwrap()
+            .join(format!("pelican-outside-{}.js", uuid::Uuid::new_v4()));
+        let _ = std::fs::write(&outside, "");
+        let escape_shim = dir.join("escape.cmd");
+        std::fs::write(
+            &escape_shim,
+            format!(
+                "SET \"_prog=node\"\r\n\"%_prog%\" \"%dp0%\\..\\{}\" %*\r\n",
+                outside.file_name().unwrap().to_string_lossy()
+            ),
+        )
+        .unwrap();
+        assert!(resolve_windows_cmd_shim(&escape_shim).is_none());
+        let _ = std::fs::remove_file(&outside);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn windows_fallback_ps_script_avoids_raw_interpolation() {
+        use base64::Engine;
+        assert!(WINDOWS_BATCH_FALLBACK_PS_SCRIPT.is_ascii());
+        assert!(WINDOWS_BATCH_FALLBACK_PS_SCRIPT.contains("PELICAN_LAUNCH_PAYLOAD_B64"));
+        assert!(WINDOWS_BATCH_FALLBACK_PS_SCRIPT.contains("ConvertFrom-Json"));
+        assert!(!WINDOWS_BATCH_FALLBACK_PS_SCRIPT.contains('\u{2018}'));
+        assert!(!WINDOWS_BATCH_FALLBACK_PS_SCRIPT.contains('\u{2019}'));
+        let encoded = encode_powershell_utf16le(WINDOWS_BATCH_FALLBACK_PS_SCRIPT);
+        assert!(encoded.len() < 4_000);
+        let raw = base64::engine::general_purpose::STANDARD
+            .decode(&encoded)
+            .expect("valid base64");
+        let units: Vec<u16> = raw
+            .chunks_exact(2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .collect();
+        assert_eq!(
+            String::from_utf16(&units).unwrap(),
+            WINDOWS_BATCH_FALLBACK_PS_SCRIPT
+        );
+        assert!(is_windows_batch_script(std::path::Path::new("gemini.CMD")));
+        assert!(is_windows_batch_script(std::path::Path::new("tool.bat")));
+        assert!(!is_windows_batch_script(std::path::Path::new("opencode.exe")));
     }
 }

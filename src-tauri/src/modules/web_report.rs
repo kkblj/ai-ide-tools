@@ -361,14 +361,62 @@ fn format_data_collected_at_human(meta: &ReportMeta) -> String {
     format!("{} ({})", base, note)
 }
 
+pub(crate) const DEFAULT_PLACEHOLDER_REPORT_TOKEN: &str = "change-this-token";
+
+pub(crate) fn is_invalid_report_token(token: &str) -> bool {
+    let trimmed = token.trim();
+    trimmed.is_empty() || trimmed.eq_ignore_ascii_case(DEFAULT_PLACEHOLDER_REPORT_TOKEN)
+}
+
+fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+    let mut diff = left.len() ^ right.len();
+    let max_len = left.len().max(right.len());
+    for i in 0..max_len {
+        let a = left.get(i).copied().unwrap_or(0);
+        let b = right.get(i).copied().unwrap_or(0);
+        diff |= usize::from(a ^ b);
+    }
+    diff == 0
+}
+
+fn extract_bearer_token(raw_request: &str) -> Option<String> {
+    for line in raw_request.lines().skip(1) {
+        let trimmed_line = line.trim_end_matches('\r');
+        if trimmed_line.is_empty() {
+            break;
+        }
+        let Some((name, value)) = trimmed_line.split_once(':') else {
+            continue;
+        };
+        if name.trim().eq_ignore_ascii_case("authorization") {
+            let value = value.trim();
+            if value
+                .get(..7)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("bearer "))
+            {
+                let token = value.get(7..).map(str::trim).unwrap_or("");
+                if !token.is_empty() {
+                    return Some(token.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
 pub async fn apply_server_config() -> Result<(), String> {
     let _apply = REPORT_SERVER_APPLY.lock().await;
     let cfg = super::config::get_user_config();
-    if cfg.report_enabled && cfg.report_token.trim().is_empty() {
+    if cfg.report_enabled && is_invalid_report_token(&cfg.report_token) {
         configure_listener(report_server_state(), None).await?;
-        return Err(crate::modules::i18n::translate(
-            &cfg.language, "settings.network.reportTokenRequired", &[],
-        ));
+        if cfg.report_token.trim().is_empty() {
+            return Err(crate::modules::i18n::translate(
+                &cfg.language, "settings.network.reportTokenRequired", &[],
+            ));
+        }
+        return Err(
+            "网页查询服务不能使用默认占位 token（change-this-token），请先修改".to_string(),
+        );
     }
     configure_listener(report_server_state(), cfg.report_enabled.then_some(cfg.report_port)).await
 }
@@ -472,10 +520,13 @@ async fn handle_connection(mut stream: TcpStream, port: u16) -> Result<(), Strin
         return Ok(());
     }
 
-    let request_token = parsed_url
-        .query_pairs()
-        .find(|(key, _)| key == "token")
-        .map(|(_, value)| value.into_owned())
+    let request_token = extract_bearer_token(&raw_request)
+        .or_else(|| {
+            parsed_url
+                .query_pairs()
+                .find(|(key, _)| key == "token")
+                .map(|(_, value)| value.into_owned())
+        })
         .unwrap_or_default();
     let config = super::config::get_user_config();
     if !report_token_matches(config.report_enabled, &config.report_token, &request_token) {
@@ -538,7 +589,9 @@ async fn handle_connection(mut stream: TcpStream, port: u16) -> Result<(), Strin
 
 fn report_token_matches(enabled: bool, configured_token: &str, request_token: &str) -> bool {
     let configured_token = configured_token.trim();
-    enabled && !configured_token.is_empty() && request_token == configured_token
+    enabled
+        && !is_invalid_report_token(configured_token)
+        && constant_time_eq(request_token.as_bytes(), configured_token.as_bytes())
 }
 
 #[cfg(test)]
@@ -590,6 +643,8 @@ mod listener_tests {
         assert!(!report_token_matches(false, "report+token", "report+token"));
         assert!(!report_token_matches(true, "new-token", "report+token"));
         assert!(!report_token_matches(true, " ", ""));
+        assert!(!report_token_matches(true, "change-this-token", "change-this-token"));
+        assert!(!report_token_matches(true, "CHANGE-THIS-TOKEN", "CHANGE-THIS-TOKEN"));
     }
 }
 

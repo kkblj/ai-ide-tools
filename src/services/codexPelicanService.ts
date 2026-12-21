@@ -7,8 +7,16 @@ import type {
   PelicanPlatform,
 } from '../types/codexPelican';
 
-export const listPelicanPlatformModels = (platform: PelicanPlatform, accountId?: string) =>
-  invoke<PelicanModelOption[]>('pelican_list_platform_models', { platform, accountId });
+export const listPelicanPlatformModels = (
+  platform: PelicanPlatform,
+  accountId?: string,
+  forceRefresh?: boolean,
+) =>
+  invoke<PelicanModelOption[]>('pelican_list_platform_models', {
+    platform,
+    accountId,
+    ...(forceRefresh ? { forceRefresh: true } : {}),
+  });
 
 export const startPelican = (request: CodexPelicanRequest) =>
   invoke<CodexPelicanBatch>('codex_pelican_start', { request });

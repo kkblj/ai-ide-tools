@@ -1,12 +1,14 @@
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
 
+static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 static PATH_WRITE_LOCKS: LazyLock<Mutex<std::collections::HashMap<PathBuf, Arc<Mutex<()>>>>> =
     LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
 
@@ -33,7 +35,7 @@ fn format_io_error(action: &str, path: &Path, err: &std::io::Error) -> String {
     format!("{}失败: path={}, error={}", action, path.display(), err)
 }
 
-fn build_backup_path(path: &Path) -> Result<PathBuf, String> {
+pub(crate) fn build_backup_path(path: &Path) -> Result<PathBuf, String> {
     let parent = path.parent().ok_or("无法定位目标目录")?;
     let file_name = path
         .file_name()
@@ -47,14 +49,16 @@ fn build_temp_file_path(parent: &Path, target: &Path, suffix: &str) -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
+    let seq = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
     parent.join(format!(
-        ".{}.tmp.{}.{}.{}",
+        ".{}.tmp.{}.{}.{}.{}",
         target
             .file_name()
             .and_then(|item| item.to_str())
             .unwrap_or("file"),
         std::process::id(),
         unique,
+        seq,
         suffix
     ))
 }
@@ -92,6 +96,7 @@ pub fn quarantine_file(path: &Path, reason: &str) -> Result<Option<PathBuf>, Str
         unique_timestamp_nanos()
     ));
     let prefix = format!("{}.{}.", file_name, safe_reason);
+    fs::rename(path, &quarantine_path).map_err(|e| format_io_error("隔离损坏文件", path, &e))?;
     if let Ok(entries) = fs::read_dir(parent) {
         for entry in entries.flatten() {
             let candidate = entry.path();
@@ -103,7 +108,6 @@ pub fn quarantine_file(path: &Path, reason: &str) -> Result<Option<PathBuf>, Str
             }
         }
     }
-    fs::rename(path, &quarantine_path).map_err(|e| format_io_error("隔离损坏文件", path, &e))?;
     Ok(Some(quarantine_path))
 }
 
@@ -130,10 +134,18 @@ fn write_synced_temp_file_bytes(temp_path: &Path, content: &[u8]) -> Result<(), 
         .create_new(true)
         .open(temp_path)
         .map_err(|e| format_io_error("创建临时文件", temp_path, &e))?;
-    file.write_all(content)
-        .map_err(|e| format_io_error("写入临时文件", temp_path, &e))?;
-    file.sync_all()
-        .map_err(|e| format_io_error("同步临时文件", temp_path, &e))?;
+    let write_result = file
+        .write_all(content)
+        .map_err(|e| format_io_error("写入临时文件", temp_path, &e))
+        .and_then(|()| {
+            file.sync_all()
+                .map_err(|e| format_io_error("同步临时文件", temp_path, &e))
+        });
+    if let Err(err) = write_result {
+        drop(file);
+        let _ = fs::remove_file(temp_path);
+        return Err(err);
+    }
     Ok(())
 }
 
@@ -152,10 +164,18 @@ fn write_secret_temp_file(temp_path: &Path, content: &str) -> Result<(), String>
     let mut file = options
         .open(temp_path)
         .map_err(|e| format_io_error("创建私有临时文件", temp_path, &e))?;
-    file.write_all(content.as_bytes())
-        .map_err(|e| format_io_error("写入私有临时文件", temp_path, &e))?;
-    file.sync_all()
-        .map_err(|e| format_io_error("同步私有临时文件", temp_path, &e))?;
+    let write_result = file
+        .write_all(content.as_bytes())
+        .map_err(|e| format_io_error("写入私有临时文件", temp_path, &e))
+        .and_then(|()| {
+            file.sync_all()
+                .map_err(|e| format_io_error("同步私有临时文件", temp_path, &e))
+        });
+    if let Err(err) = write_result {
+        drop(file);
+        let _ = fs::remove_file(temp_path);
+        return Err(err);
+    }
     Ok(())
 }
 
@@ -195,10 +215,7 @@ fn write_string_atomic_with_replace_filter(
     }
 
     let temp_path = build_temp_file_path(parent, path, "atomic");
-    if let Err(err) = write_synced_temp_file(&temp_path, content) {
-        let _ = fs::remove_file(&temp_path);
-        return Err(err);
-    }
+    write_synced_temp_file(&temp_path, content)?;
     if let Err(err) = fs::rename(&temp_path, path) {
         let _ = fs::remove_file(&temp_path);
         if defer_replace(&err) {
@@ -238,10 +255,7 @@ fn write_private_string_atomic_internal(path: &Path, content: &str) -> Result<()
     let parent = path.parent().ok_or("无法定位目标目录")?;
     fs::create_dir_all(parent).map_err(|e| format_io_error("创建目录", parent, &e))?;
     let temp_path = build_temp_file_path(parent, path, "secret-atomic");
-    if let Err(err) = write_secret_temp_file(&temp_path, content) {
-        let _ = fs::remove_file(&temp_path);
-        return Err(err);
-    }
+    write_secret_temp_file(&temp_path, content)?;
     if let Err(err) = fs::rename(&temp_path, path) {
         let _ = fs::remove_file(&temp_path);
         return Err(format_io_error("替换私有文件", path, &err));
@@ -421,10 +435,7 @@ pub fn write_bytes_atomic(path: &Path, content: &[u8]) -> Result<(), String> {
     fs::create_dir_all(parent).map_err(|e| format_io_error("创建目录", parent, &e))?;
 
     let temp_path = build_temp_file_path(parent, path, "atomic");
-    if let Err(err) = write_synced_temp_file_bytes(&temp_path, content) {
-        let _ = fs::remove_file(&temp_path);
-        return Err(err);
-    }
+    write_synced_temp_file_bytes(&temp_path, content)?;
     if let Err(err) = fs::rename(&temp_path, path) {
         let _ = fs::remove_file(&temp_path);
         return Err(format_io_error("替换文件", path, &err));

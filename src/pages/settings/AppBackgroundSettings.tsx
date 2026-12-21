@@ -101,11 +101,11 @@ export function AppBackgroundSettings() {
       <div className="background-adjustments">
         <label className="background-range">
           <span>{t('settings.background.strength')}<output>{settings.strength}%</output></span>
-          <input type="range" min={0} max={100} step={1} value={settings.strength} disabled={inactive || settings.preset === 'default'} onChange={event => change({ strength: Number(event.target.value) }, true)} onBlur={() => void flush()} />
+          <input type="range" min={0} max={100} step={1} value={settings.strength} disabled={inactive || settings.preset === 'plain'} onChange={event => change({ strength: Number(event.target.value) }, true)} onBlur={() => void flush()} />
         </label>
         <label className="background-range">
           <span>{t('settings.background.blur')}<output>{t('settings.background.pixels', { count: settings.blur })}</output></span>
-          <input type="range" min={0} max={20} step={1} value={settings.blur} disabled={inactive || settings.preset === 'default'} onChange={event => change({ blur: Number(event.target.value) }, true)} onBlur={() => void flush()} />
+          <input type="range" min={0} max={20} step={1} value={settings.blur} disabled={inactive || settings.preset === 'plain'} onChange={event => change({ blur: Number(event.target.value) }, true)} onBlur={() => void flush()} />
         </label>
         <div className="background-position">
           <span>{t('settings.background.position')}</span>
