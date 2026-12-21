@@ -70,6 +70,17 @@ function isCompanion(entry) {
 }
 
 async function hasSession(entry, token) {
+  // On Linux, ps option parsing can include other processes' environments.
+  // Only an exact, NUL-delimited variable from this PID proves ownership.
+  if (process.platform === 'linux') {
+    try {
+      const env = await fs.readFile(`/proc/${entry.pid}/environ`, 'utf8');
+      return env.split('\0').includes(`${SESSION_ENV}=${token}`);
+    } catch (error) {
+      if (['ENOENT', 'ESRCH', 'EACCES', 'EPERM'].includes(error.code)) return false;
+      throw error;
+    }
+  }
   const { stdout } = await exec('ps', ['eww', '-p', String(entry.pid), '-o', 'command='], {
     timeout: 2000, maxBuffer: 1024 * 1024,
   }).catch(error => {
