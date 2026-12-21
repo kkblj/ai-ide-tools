@@ -124,13 +124,16 @@ async fn occupy_candidate_ports(tag: &str) -> (String, Vec<TcpListener>) {
         for port in candidate_ports(&id, None) {
             match TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await {
                 Ok(listener) => listeners.push(listener),
+                // Windows excluded ranges deny binding to both the fixture and the router.
+                #[cfg(windows)]
+                Err(error) if error.raw_os_error() == Some(10013) => continue,
                 Err(_) => {
                     complete = false;
                     break;
                 }
             }
         }
-        if complete {
+        if complete && !listeners.is_empty() {
             return (id, listeners);
         }
     }

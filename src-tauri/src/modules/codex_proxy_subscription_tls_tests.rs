@@ -83,10 +83,15 @@ async fn https_subscription_rejects_untrusted_certificate_without_system_trust_c
     let fixture = tokio::spawn(async move {
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             let (socket, _) = listener.accept().await.unwrap();
-            assert!(tokio_rustls::TlsAcceptor::from(Arc::new(config))
+            // Some clients finish the handshake before rejecting the certificate.
+            // In either case the untrusted peer must receive no HTTP request.
+            if let Ok(mut stream) = tokio_rustls::TlsAcceptor::from(Arc::new(config))
                 .accept(socket)
                 .await
-                .is_err());
+            {
+                let mut byte = [0u8; 1];
+                assert!(!matches!(stream.read(&mut byte).await, Ok(n) if n > 0));
+            }
         })
         .await
         .expect("untrusted certificate fixture deadline");

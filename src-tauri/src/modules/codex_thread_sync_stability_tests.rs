@@ -119,13 +119,11 @@ fn append_rejects_target_changes_after_preparation_and_during_process_recheck() 
         let changed = || {
             fs::OpenOptions::new()
                 .append(true)
-                .open(&fixture.target)
-                .unwrap()
+                .open(&fixture.target)?
                 .write_all(b"{\"type\":\"event\",\"text\":\"target edit\"}\r\n")
-                .unwrap();
         };
         if !during_recheck {
-            changed();
+            changed().unwrap();
         }
         let checks = std::cell::Cell::new(0);
         let result = copy_prepared_rollout(
@@ -136,11 +134,21 @@ fn append_rejects_target_changes_after_preparation_and_during_process_recheck() 
             || {
                 checks.set(checks.get() + 1);
                 if during_recheck && checks.get() == 2 {
-                    changed();
+                    // Windows share_mode(0) excludes the other writer entirely.
+                    #[cfg(windows)]
+                    assert_eq!(changed().unwrap_err().raw_os_error(), Some(32));
+                    #[cfg(not(windows))]
+                    changed().unwrap();
                 }
                 Ok(())
             },
         );
+        if cfg!(windows) && during_recheck {
+            result.unwrap();
+            assert_eq!(checks.get(), 2);
+            assert_eq!(fs::read(&fixture.target).unwrap(), fixture.full);
+            continue;
+        }
         assert!(result.is_err());
         let mut expected = fixture.prefix.clone();
         expected.extend_from_slice(b"{\"type\":\"event\",\"text\":\"target edit\"}\r\n");
@@ -196,6 +204,8 @@ fn merged_source_same_as_target_path_still_appends_longer_verbatim_snapshot() {
 #[test]
 fn competing_rollout_lock_rejects_append_without_writing_bytes() {
     let fixture = AppendFixture::new();
+    // Windows locks also deny reads. Prepare before locking and verify after release.
+    let action = fixture.action();
     let locked = fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -206,10 +216,11 @@ fn competing_rollout_lock_rejects_append_without_writing_bytes() {
         &fixture.snapshot(),
         &fixture.target,
         &fixture.full,
-        fixture.action(),
+        action,
         || Ok(())
     )
     .is_err());
+    drop(locked);
     assert_eq!(fs::read(&fixture.target).unwrap(), fixture.prefix);
 }
 

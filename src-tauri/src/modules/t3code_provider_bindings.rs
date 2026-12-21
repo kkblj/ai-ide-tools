@@ -1439,20 +1439,30 @@ fn prepare_isolated_codex_home(
     }
     for entry_name in CODEX_SHARED_ENTRIES {
         let target = shared_home.join(entry_name);
-        if !target.exists() {
-            let _ = fs::create_dir_all(&target);
-        }
         let link = target_home.join(entry_name);
-        if link.exists() || link.is_symlink() {
+        if link.is_dir() {
             continue;
         }
+        fs::create_dir_all(&target)
+            .map_err(|e| format!("无法准备 Codex 共享目录 {}: {e}", target.display()))?;
         #[cfg(unix)]
-        {
-            let _ = std::os::unix::fs::symlink(&target, &link);
-        }
+        let result = std::os::unix::fs::symlink(&target, &link);
         #[cfg(windows)]
-        {
-            let _ = std::os::windows::fs::symlink_dir(&target, &link);
+        let result = std::os::windows::fs::symlink_dir(&target, &link).or_else(|_| {
+            // Junction creation can leave an empty directory on failure. Only
+            // publish a complete junction, without replacing an existing file.
+            if fs::symlink_metadata(&link).is_ok() {
+                return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists));
+            }
+            let staging = tempfile::tempdir_in(target_home)?;
+            let staged = staging.path().join("shared");
+            junction::create(&target, &staged)?;
+            fs::rename(staged, &link)
+        });
+        if let Err(error) = result {
+            if !link.is_dir() {
+                return Err(format!("无法创建 Codex 共享目录 {}: {error}", link.display()));
+            }
         }
     }
     Ok(())
@@ -3045,7 +3055,26 @@ mod tests {
         prepare_isolated_codex_home(Some(&shared), &isolated).unwrap();
         assert!(!isolated.join("config.toml").exists());
         assert!(!isolated.join("config.toml").is_symlink());
-        assert!(isolated.join("sessions").exists());
+        let marker = shared.join("sessions").join("shared-marker");
+        fs::write(&marker, b"shared").unwrap();
+        assert_eq!(
+            fs::read(isolated.join("sessions/shared-marker")).unwrap(),
+            b"shared"
+        );
+        prepare_isolated_codex_home(Some(&shared), &isolated).unwrap();
+    }
+
+    #[test]
+    fn isolated_home_preserves_conflicting_files_and_reports_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let shared = dir.path().join("shared");
+        let isolated = dir.path().join("isolated");
+        fs::create_dir_all(&shared).unwrap();
+        fs::create_dir_all(&isolated).unwrap();
+        let conflict = isolated.join("sessions");
+        fs::write(&conflict, b"existing").unwrap();
+        assert!(prepare_isolated_codex_home(Some(&shared), &isolated).is_err());
+        assert_eq!(fs::read(conflict).unwrap(), b"existing");
     }
 
     #[test]

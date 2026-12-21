@@ -365,6 +365,8 @@ async fn websocket_candidate_with_no_upstream_send_has_no_failure_or_attempt_bud
     let fixture = Fixture::start(
         Behavior::Success,
         ExecutionPolicy {
+            // Windows retries refused TCP connections for about two seconds.
+            total_timeout: Duration::from_secs(6),
             credential_retries: 1,
             send_retries: 0,
             status_retries: 0,
