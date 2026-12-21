@@ -82,6 +82,17 @@ function collectPortableFiles({ releaseDir, executablePath }) {
     }
   }
 
+  // Windows also places mapped resources beside the executable. Include only
+  // manifest destinations so stale scripts stay out of the archive.
+  const { resources } = require('../../src-tauri/tauri.conf.json').bundle;
+  for (const archivePath of new Set(Object.values(resources))) {
+    if (archivePath.startsWith('resources/')) continue;
+    const sourcePath = path.join(releaseDir, archivePath);
+    if (fs.existsSync(sourcePath) && fs.lstatSync(sourcePath).isFile()) {
+      files.push({ sourcePath, archivePath });
+    }
+  }
+
   // Some Windows toolchains emit a loader/runtime DLL beside the executable.
   // Include those DLLs when present, without copying unrelated build outputs.
   for (const entry of fs.readdirSync(path.dirname(executablePath), { withFileTypes: true })) {
