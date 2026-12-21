@@ -58,13 +58,15 @@ fn archive_for_path(path: &Path) -> Option<PathBuf> {
     // macOS app bundles expose Contents/Resources, while Windows and Linux
     // keep a resources directory next to the Electron executable.
     path.ancestors().take(3).find_map(|directory| {
-        [
-            directory.join("Contents/Resources/app.asar"),
-            directory.join("Resources/app.asar"),
-            directory.join("resources/app.asar"),
-        ]
-        .into_iter()
-        .find(|archive| archive.is_file())
+        ["Contents/Resources", "Resources", "resources"]
+            .into_iter()
+            .flat_map(|resources| {
+                // Newer desktop builds split the renderer from Electron's main archive.
+                ["webview.asar", "app.asar"]
+                    .into_iter()
+                    .map(move |name| directory.join(resources).join(name))
+            })
+            .find(|archive| archive.is_file())
     })
 }
 
@@ -168,6 +170,30 @@ fn is_chunk_name(name: &str) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn prefers_split_webview_and_keeps_legacy_archive_support() {
+        let temp = tempfile::tempdir().unwrap();
+        let exe = temp.path().join("Codex.exe");
+        let resources = temp.path().join("resources");
+        fs::create_dir(&resources).unwrap();
+        fs::write(&exe, []).unwrap();
+        fs::write(resources.join("app.asar"), []).unwrap();
+        assert!(archive_for_path(&exe).unwrap().ends_with("app.asar"));
+        fs::write(resources.join("webview.asar"), []).unwrap();
+        assert!(archive_for_path(&exe).unwrap().ends_with("webview.asar"));
+    }
+
+    #[test]
+    #[ignore = "requires COCKPIT_WEBVIEW_ASAR from a split desktop installation"]
+    fn installed_split_archive_matches_renderer_layout() {
+        let path = std::env::var_os("COCKPIT_WEBVIEW_ASAR").expect("set COCKPIT_WEBVIEW_ASAR");
+        let result = scan(Path::new(&path)).expect("invalid split webview archive");
+        assert!((1..=32).contains(&result.entry_scripts.len()));
+        assert_eq!(result.hosts.len(), 1);
+        assert!(!result.menus.is_empty());
+        assert!(!result.model_queries.is_empty());
+    }
 
     #[test]
     fn discovers_candidates_with_arbitrary_chunk_names_and_ignores_non_chunks() {

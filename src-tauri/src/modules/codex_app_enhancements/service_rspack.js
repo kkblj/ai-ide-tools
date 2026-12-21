@@ -98,7 +98,7 @@
     if (!wantSpeed && !wantPredictions) return { ok: false, reason: "disabled" };
     const entries = [...(root.document?.scripts ?? [])].map(script => script.src)
       .filter(url => /^app:\/\/-\/assets\/\d+\.[a-f0-9]+\.js$/.test(url));
-    if (!entries.length || entries.length > 8) return { ok: false, reason: "unsupported-entry" };
+    if (!entries.length || entries.length > 32) return { ok: false, reason: "unsupported-entry" };
     const read = async url => {
       const response = await root.fetch(url, { signal: AbortSignal.timeout(6000) });
       if (!response.ok) throw Error("asset-unavailable");
@@ -108,7 +108,18 @@
     };
     try {
       if (!allowsBlobScripts(root.document)) return { ok: false, reason: blobPolicyBlocked };
-      const roots = new Map(await Promise.all(entries.map(async url => [url, await read(url)])));
+      // Split webview builds have 24 small entry scripts. Bound both
+      // concurrent reads and retained text instead of fetching all at once.
+      const roots = new Map();
+      let remaining = 24 * 1024 * 1024;
+      for (let i = 0; i < entries.length; i += 2) {
+        await Promise.all(entries.slice(i, i + 2).map(async url => {
+          const source = await read(url);
+          remaining -= source.length;
+          if (remaining < 0) throw Error("source-limit");
+          roots.set(url, source);
+        }));
+      }
       const html = entries.map(url => '<script src="' + url + '"></script>').join("");
       const rspack = root.__cockpitPredictionRspack;
       const reader = rspack.chunkReader(html, url => roots.get(url));

@@ -77,7 +77,7 @@
     const entries = [...html.matchAll(/<script\b[^>]*\bsrc=(["'])(.*?)\1/g)]
       .map(match => new URL(match[2], "app://-/index.html").href)
       .filter(url => /^app:\/\/-\/assets\/\d+\.[a-f0-9]+\.js$/.test(url));
-    if (!entries.length) return null;
+    if (!entries.length || entries.length > 32) return null;
     // Discover the layout from HTML before reading any scripts. The preload
     // can then honor the document policy without paying for the manifest.
     let manifestHashes;
@@ -85,7 +85,14 @@
       if (manifestHashes) return manifestHashes;
       const hashes = new Map();
       for (const url of entries) {
-        for (const [, manifest] of read(url).matchAll(/\.u=\w+=>"assets\/async\/"\+\w+\+"\."\+\(\{([^}]+)\}/g)) {
+        // Recognize both concatenated and template-literal JS manifests.
+        // The optional bootstrap exception is not an async chunk. Never
+        // evaluate the runtime or mix the adjacent CSS table into JS hashes.
+        const source = read(url);
+        const legacy = /\.u=\w+=>"assets\/async\/"\+\w+\+"\."\+\(\{([^}]+)\}/g;
+        const template = /\.u=(\w+)=>(?:\d+===\1\?`assets\/\$\{\1\}\.[a-f0-9]+\.js`:)?`assets\/async\/\$\{\1\}\.\$\{\(\{([^}]+)\}\)\[\1\]\}\.js`/g;
+        for (const match of [...source.matchAll(legacy), ...source.matchAll(template)]) {
+          const manifest = match.at(-1);
           for (const [, id, hash] of manifest.matchAll(/(?:^|,)(\d+):"([a-f0-9]+)"/g)) {
             hashes.set(id, hashes.has(id) && hashes.get(id) !== hash ? null : hash);
           }

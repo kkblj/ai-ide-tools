@@ -88,6 +88,30 @@ function setup(flags = {}, { host = 182735, menus = menuIds, queries = modelQuer
   return { root, sources, requestedUrls, preload: () => load('startup_preload.js'), exports };
 }
 
+test('split webview checks 24 ordered entries with bounded reads and rejects excess scripts', async () => {
+  const h = setup();
+  const names = ['123.abcdef1234.js', ...Array.from({ length: 23 }, (_, i) => i + '.abcd.js')];
+  h.root.__cockpitEnhancements.rspackSpeedAssets.entryScripts = names;
+  h.root.document.scripts = names.map(name => ({ src: 'app://-/assets/' + name }));
+  const fetch = h.root.fetch;
+  let pending = 0, peak = 0;
+  h.root.fetch = async url => {
+    if (url.includes('/async/')) return fetch(url);
+    peak = Math.max(peak, ++pending);
+    await new Promise(resolve => setImmediate(resolve));
+    pending--;
+    return url.endsWith(names[0]) ? fetch(url) : { ok: true, text: async () => '' };
+  };
+  const api = h.root.__cockpitServiceRspack;
+  const result = await api.verifyRequestedDocument();
+  assert.equal(result.ok, true, result.reason);
+  assert.ok(peak > 0 && peak <= 2);
+  h.root.document.scripts.reverse();
+  assert.equal((await api.verifyRequestedDocument()).reason, 'speed-assets-build-mismatch');
+  h.root.document.scripts.push(...h.root.document.scripts);
+  assert.equal((await api.verifyRequestedDocument()).reason, 'unsupported-entry');
+});
+
 test('Rspack enables the native local API speed menu and both queued request paths', async () => {
   const h = setup();
   h.preload();
