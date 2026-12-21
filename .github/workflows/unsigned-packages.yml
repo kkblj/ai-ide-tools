@@ -1,22 +1,113 @@
-name: "📦 Unsigned Packages (Linux + macOS)"
+name: "📦 Unsigned Packages (Windows + Linux + macOS)"
 
-# Builds installers without updater signing keys or Apple certificates.
-# macOS packages are NOT signed or notarized: users must allow them manually.
+# Full-platform build pipeline that does not require updater signing keys or
+# Apple/Windows code-signing certificates.
+# macOS packages are ad-hoc signed and NOT notarized: users must allow them manually.
 on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Existing GitHub Release tag to upload packages to (empty = only keep workflow artifacts)"
+        description: "GitHub Release tag (e.g. v1.5.6) to upload packages and SHA256SUMS.txt to (empty = keep workflow artifacts only)"
         required: false
         type: string
         default: ""
+      create_release:
+        description: "Create a new GitHub Release for release_tag if it does not exist yet (draft until all assets and SHA256SUMS.txt succeed)"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
 
 jobs:
+  preflight:
+    name: "🧪 Preflight Tests & Frontend Build"
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.app_version.outputs.VERSION }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --prefer-offline --no-audit --no-fund
+      - name: Read app version
+        id: app_version
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="$(node -p "require('./package.json').version")"
+          echo "VERSION=${VERSION}" >> "$GITHUB_OUTPUT"
+      - name: Run typecheck and regression tests
+        run: |
+          npm run typecheck
+          npm test
+          npm run test:release
+          node --test scripts/dev-process-session.test.cjs tests/codex_split_webview.test.cjs
+          node --experimental-vm-modules --test src-tauri/src/modules/codex_app_enhancements/*.test.cjs
+      - name: Build production frontend
+        run: npm run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-frontend-dist
+          retention-days: 1
+          if-no-files-found: error
+          path: dist
+
+  windows:
+    name: "🪟 Windows x64"
+    needs: preflight
+    runs-on: windows-latest
+    env:
+      VERSION: ${{ needs.preflight.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --prefer-offline --no-audit --no-fund
+      - run: npm run sync-version
+      - uses: actions/download-artifact@v4
+        with:
+          name: unsigned-frontend-dist
+          path: dist
+      - name: Build Windows installers (unsigned)
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo '{"bundle":{"createUpdaterArtifacts":false}}' > src-tauri/tauri.unsigned.conf.json
+          npx tauri build --ci --target x86_64-pc-windows-msvc --bundles msi,nsis --config src-tauri/tauri.prebuilt-frontend.conf.json --config src-tauri/tauri.unsigned.conf.json
+      - name: Build Windows portable archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          node scripts/release/build_windows_portable.cjs \
+            --version "${VERSION}" \
+            --release-dir "target/x86_64-pc-windows-msvc/release" \
+            --output-dir "out"
+      - name: Collect packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          find target/x86_64-pc-windows-msvc/release/bundle \( -name '*.msi' -o -name '*.exe' \) -exec cp {} out/ \;
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          if-no-files-found: error
+          path: out/*
+
   linux:
     name: "🐧 Linux ${{ matrix.label }}"
+    needs: preflight
     runs-on: ${{ matrix.platform }}
     strategy:
       fail-fast: false
@@ -40,7 +131,10 @@ jobs:
           cache: npm
       - run: npm ci --prefer-offline --no-audit --no-fund
       - run: npm run sync-version
-      - run: npm run build
+      - uses: actions/download-artifact@v4
+        with:
+          name: unsigned-frontend-dist
+          path: dist
       - name: Build Linux packages (unsigned updater)
         env:
           LINUXDEPLOY_EXCLUDED_LIBRARIES: libwayland-*
@@ -56,15 +150,12 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: linux-${{ matrix.label }}
+          if-no-files-found: error
           path: out/*
-      - name: Upload to release
-        if: ${{ inputs.release_tag != '' }}
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload "${{ inputs.release_tag }}" out/* --clobber --repo "${{ github.repository }}"
 
   macos:
     name: "🍎 macOS ${{ matrix.label }}"
+    needs: preflight
     runs-on: macos-latest
     strategy:
       fail-fast: false
@@ -85,7 +176,10 @@ jobs:
           cache: npm
       - run: npm ci --prefer-offline --no-audit --no-fund
       - run: npm run sync-version
-      - run: npm run build
+      - uses: actions/download-artifact@v4
+        with:
+          name: unsigned-frontend-dist
+          path: dist
       - name: Build macOS DMG (unsigned)
         run: |
           set -euo pipefail
@@ -99,9 +193,75 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: macos-${{ matrix.label }}
+          if-no-files-found: error
           path: out/*
-      - name: Upload to release
+
+  publish:
+    name: "🏁 Generate SHA256SUMS & Upload Release"
+    needs:
+      - preflight
+      - windows
+      - linux
+      - macos
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: windows-*
+          path: release-assets
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: linux-*
+          path: release-assets
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: macos-*
+          path: release-assets
+          merge-multiple: true
+      - name: Generate SHA256SUMS.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release-assets
+          rm -f SHA256SUMS.txt
+          LC_ALL=C ls -1 | sort | xargs sha256sum > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-checksums
+          if-no-files-found: error
+          path: release-assets/SHA256SUMS.txt
+      - name: Upload to GitHub Release
         if: ${{ inputs.release_tag != '' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload "${{ inputs.release_tag }}" out/* --clobber --repo "${{ github.repository }}"
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          CREATE_RELEASE: ${{ inputs.create_release }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          CREATED_DRAFT="false"
+          if ! gh release view "${RELEASE_TAG}" --repo "${GH_REPO}" >/dev/null 2>&1; then
+            if [ "${CREATE_RELEASE}" != "true" ]; then
+              echo "Release ${RELEASE_TAG} does not exist. Re-run with create_release=true to create it." >&2
+              exit 1
+            fi
+            gh release create "${RELEASE_TAG}" --draft --generate-notes --title "${RELEASE_TAG}" --repo "${GH_REPO}"
+            CREATED_DRAFT="true"
+          fi
+          IS_DRAFT="$(gh release view "${RELEASE_TAG}" --repo "${GH_REPO}" --json isDraft --jq .isDraft)"
+          if [ "${IS_DRAFT}" = "true" ]; then
+            node scripts/release/upload_release_assets.cjs "${RELEASE_TAG}" release-assets/*
+            if [ "${CREATED_DRAFT}" = "true" ]; then
+              gh release edit "${RELEASE_TAG}" --draft=false --prerelease=false --latest --repo "${GH_REPO}"
+            fi
+          else
+            gh release upload "${RELEASE_TAG}" release-assets/* --clobber --repo "${GH_REPO}"
+          fi
